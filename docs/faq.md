@@ -108,7 +108,7 @@ Your credit score is based on:
 - **Loan amount**: Larger loans increase score if repaid
 - **Voucher count**: More vouchers increase score
 
-See [Reputation System](../docs/reputation-system.md) for details.
+See [Reputation System](./reputation-systems.md) for details.
 
 ---
 
@@ -220,7 +220,7 @@ See [API Client Guide](../docs/api-client-guide.md) for detailed examples.
 2. **Use testnet**: Deploy to Stellar testnet for integration testing
 3. **Mock contract**: Use Soroban SDK's mock environment for unit tests
 
-See [Testing Guide](../docs/testing-guide.md) for details.
+See [Testing Guide](./testing-guide.md) for details.
 
 ### What events does the contract emit?
 

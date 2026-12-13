@@ -27,6 +27,21 @@ jobs:
       - run: npm test
       - run: npm run coverage
 
+  documentation-links:
+    name: Documentation Links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check changed documentation links
+        run: >-
+          python3 scripts/check_markdown_links.py
+          docs/security-audit-checklist.md
+          docs/API_ERROR_HANDLING_GUIDE.md
+          docs/faq.md
+          docs/batch-verification.md
+          docs/audit-reports.md
+          docs/testing-guide.md
+
   dashboard-tests:
     name: Dashboard Tests
     runs-on: ubuntu-latest
