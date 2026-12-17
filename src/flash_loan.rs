@@ -675,6 +675,29 @@ mod tests {
     }
 
     #[test]
+    fn repayment_without_an_outstanding_flash_loan_is_rejected() {
+        let env = Env::default();
+        let (contract_id, admin, token) = setup_contract(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let borrower = register_mock_callback(&env, &token, &contract_id, true);
+        client.set_flash_loan_callback_allowed(&Vec::from_array(&env, [admin]), &borrower, &true);
+
+        let principal = MIN_FLASH_LOAN_AMOUNT;
+        let fee = principal * FLASH_LOAN_FEE_BPS / 10_000;
+        StellarAssetClient::new(&env, &token).mint(&borrower, &(principal + fee));
+        let balances = soroban_sdk::token::Client::new(&env, &token);
+        let before = balances.balance(&contract_id);
+
+        assert!(matches!(
+            client.try_repay_flash_loan(&borrower, &principal, &fee),
+            Err(Ok(_))
+        ));
+        assert_eq!(balances.balance(&borrower), principal + fee);
+        assert_eq!(balances.balance(&contract_id), before);
+        assert_eq!(client.get_flash_loan_count(), 0);
+    }
+
+    #[test]
     fn test_repay_rejects_oversized_principal_without_panicking() {
         // A principal whose fee would overflow i128 must return a typed error
         // rather than panic.
