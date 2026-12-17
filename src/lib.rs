@@ -291,6 +291,8 @@ mod credential_rate_limit_test;
 
 #[cfg(test)]
 mod issue_2140_2141_2142_2143_test;
+#[cfg(test)]
+mod rate_limit_and_batch_test;
 
 pub use errors::ContractError;
 pub use types::*;
