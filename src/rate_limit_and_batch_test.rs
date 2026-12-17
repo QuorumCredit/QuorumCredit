@@ -1,4 +1,4 @@
-use crate::types::{DataKey, UserRole};
+use crate::types::{DataKey, LoanStatus, UserRole};
 use crate::{helpers, ContractError, QuorumCreditContract, QuorumCreditContractClient};
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
@@ -46,4 +46,49 @@ fn public_and_enforced_checks_share_the_configured_window() {
     assert!(client.check_rate_limit(&user, &UserRole::User));
     assert_eq!(enforce(), Err(ContractError::RateLimitExceeded));
     assert!(!client.check_rate_limit(&user, &UserRole::User));
+}
+
+// #2214: Batch size errors must be distinguishable from a lack of funds.
+#[test]
+fn batch_loan_status_rejects_empty_input() {
+    let env = Env::default();
+    let id = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &id);
+    assert_eq!(
+        client.try_batch_loan_status(&Vec::new(&env)),
+        Err(Ok(ContractError::EmptyBatch))
+    );
+}
+
+fn borrowers(env: &Env, count: u32) -> Vec<Address> {
+    let mut addresses = Vec::new(env);
+    for _ in 0..count {
+        addresses.push_back(Address::generate(env));
+    }
+    addresses
+}
+
+#[test]
+fn batch_loan_status_returns_all_100_results_in_order() {
+    let env = Env::default();
+    let id = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &id);
+    let input = borrowers(&env, 100);
+    let results = client.batch_loan_status(&input);
+    assert_eq!(results.len(), 100);
+    for (result, borrower) in results.iter().zip(input.iter()) {
+        assert_eq!(result.borrower, borrower);
+        assert_eq!(result.status, LoanStatus::None);
+    }
+}
+
+#[test]
+fn batch_loan_status_rejects_101_borrowers() {
+    let env = Env::default();
+    let id = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &id);
+    assert_eq!(
+        client.try_batch_loan_status(&borrowers(&env, 101)),
+        Err(Ok(ContractError::BatchTooLarge))
+    );
 }
