@@ -689,6 +689,38 @@ mod tests {
     }
 
     #[test]
+    fn cumulative_loans_exhaust_one_callbacks_cap() {
+        let env = Env::default();
+        let (contract_id, admin, token) = setup_contract(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let callback = register_mock_callback(&env, &token, &contract_id, true);
+        client.set_flash_loan_callback_allowed(&Vec::from_array(&env, [admin]), &callback, &true);
+
+        let amount = DEFAULT_PER_CONTRACT_FLASH_CAP / 2;
+        let data = BytesN::from_array(&env, &[0; 32]);
+        // Fund even the third fee so repayment cannot cause the rejection.
+        let fee = amount * FLASH_LOAN_FEE_BPS / 10_000;
+        StellarAssetClient::new(&env, &token).mint(&callback, &(3 * fee));
+
+        for _ in 0..2 {
+            client.flash_loan(&amount, &callback, &data);
+            env.ledger()
+                .set_timestamp(env.ledger().timestamp() + FLASH_LOAN_MIN_INTERVAL_SECS + 1);
+        }
+
+        assert_eq!(
+            client.try_flash_loan(&amount, &callback, &data),
+            Err(Ok(ContractError::FlashLoanCapExceeded)),
+        );
+        assert_eq!(client.check_per_contract_cap(&callback), 0);
+        assert_eq!(client.get_flash_loan_count(), 2);
+        assert_eq!(
+            client.check_per_contract_cap(&Address::generate(&env)),
+            DEFAULT_PER_CONTRACT_FLASH_CAP,
+        );
+    }
+
+    #[test]
     fn test_cooldown_blocks_rapid_repeat_loans_without_touching_stats() {
         // A second flash loan to the same callback contract within
         // FLASH_LOAN_MIN_INTERVAL_SECS of the first is rejected without
