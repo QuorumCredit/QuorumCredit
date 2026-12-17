@@ -147,6 +147,8 @@ mod rbac_enforcement_test;
 #[cfg(test)]
 mod admin_empty_signer_test;
 #[cfg(test)]
+mod admin_compensation_test;
+#[cfg(test)]
 mod cooldown_bypass_expiry_test;
 #[cfg(test)]
 mod slash_quorum_overflow_test;
