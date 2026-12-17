@@ -69,6 +69,35 @@ mod relay_tests {
     }
 
     #[test]
+    fn default_relay_window_includes_both_timestamp_limits() {
+        let now = 1_000;
+        for timestamp in [now - 600, now + 60] {
+            let s = setup(1, 1);
+            s.env.ledger().set_timestamp(now);
+            let (event, attestation) = signed_relay(&s, timestamp);
+            s.client.relay_message(&event, &attestation);
+            assert!(s.client.is_relay_processed(&event.source_chain, &event.seq));
+        }
+    }
+
+    #[test]
+    fn default_relay_window_rejects_one_second_beyond_each_limit() {
+        let now = 1_000;
+        for (timestamp, error) in [
+            (now - 601, ContractError::RelayEventExpired),
+            (now + 61, ContractError::RelayEventFromFuture),
+        ] {
+            let s = setup(1, 1);
+            s.env.ledger().set_timestamp(now);
+            let (event, attestation) = signed_relay(&s, timestamp);
+            assert_eq!(
+                s.client.try_relay_message(&event, &attestation),
+                Err(Ok(error))
+            );
+        }
+    }
+
+    #[test]
     fn tampered_signature_leaves_sequence_and_nonce_available() {
         let s = setup(1, 1);
         let (event, valid) = signed_relay(&s, s.env.ledger().timestamp());
