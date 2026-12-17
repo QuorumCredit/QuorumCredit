@@ -81,3 +81,24 @@ fn rbac_rejects_duplicate_signers_with_typed_error() {
     });
     assert_eq!(distinct_result, Ok(()));
 }
+
+// #2215: Keep the setter behind multisig approval even if exposed as an entrypoint.
+#[test]
+fn default_rate_threshold_requires_both_admins_before_writing() {
+    use crate::circuit_breaker::{get_default_rate_threshold, set_default_rate_threshold};
+
+    let env = Env::default();
+    let (id, admin_a, admin_b) = setup_two_of_two(&env);
+    env.as_contract(&id, || {
+        let original = get_default_rate_threshold(&env).unwrap();
+        let proposed = if original == 500 { 600 } else { 500 };
+        let partial = Vec::from_array(&env, [admin_a.clone()]);
+        let result = set_default_rate_threshold(&env, partial, proposed);
+        assert_eq!(get_default_rate_threshold(&env), Ok(original));
+        assert!(result.is_err());
+
+        let approved = Vec::from_array(&env, [admin_a, admin_b]);
+        assert_eq!(set_default_rate_threshold(&env, approved, proposed), Ok(()));
+        assert_eq!(get_default_rate_threshold(&env), Ok(proposed));
+    });
+}
