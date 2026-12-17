@@ -1,7 +1,8 @@
 #[cfg(test)]
 mod relay_tests {
     use crate::types::{DataKey, RelayAttestation, RelayEvent};
-    use crate::{QuorumCreditContract, QuorumCreditContractClient};
+    use crate::{ContractError, QuorumCreditContract, QuorumCreditContractClient};
+    use ed25519_dalek::{Signer, SigningKey};
     use soroban_sdk::{
         testutils::{Address as _, Ledger},
         token::StellarAssetClient,
@@ -41,6 +42,51 @@ mod relay_tests {
             contract_id,
             admins,
         }
+    }
+
+    fn signed_relay(s: &Setup, timestamp: u64) -> (RelayEvent, RelayAttestation) {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let public_key = BytesN::from_array(&s.env, &key.verifying_key().to_bytes());
+        let event = RelayEvent {
+            source_chain: 1,
+            dest_chain: 2,
+            event_type: Symbol::new(&s.env, "test"),
+            payload: Bytes::from_slice(&s.env, &[1, 2, 3]),
+            seq: 1,
+        };
+        s.client.set_relay_key(&s.admins, &event.source_chain, &public_key);
+
+        let nonce = 42;
+        let message = s.client.relay_attestation_message(&event, &nonce, &timestamp);
+        let mut digest = [0; 32];
+        message.copy_into_slice(&mut digest);
+        let attestation = RelayAttestation {
+            signature: BytesN::from_array(&s.env, &key.sign(&digest).to_bytes()),
+            nonce,
+            timestamp,
+        };
+        (event, attestation)
+    }
+
+    #[test]
+    fn tampered_signature_leaves_sequence_and_nonce_available() {
+        let s = setup(1, 1);
+        let (event, valid) = signed_relay(&s, s.env.ledger().timestamp());
+        let mut tampered = valid.clone();
+        let mut signature = valid.signature.to_array();
+        signature[0] ^= 1;
+        tampered.signature = BytesN::from_array(&s.env, &signature);
+
+        assert_eq!(
+            s.client.try_relay_message(&event, &tampered),
+            Err(Ok(ContractError::InvalidRelaySignature))
+        );
+        assert!(!s.client.is_relay_processed(&event.source_chain, &event.seq));
+        assert!(!s.client.is_relay_nonce_used(&event.source_chain, &valid.nonce));
+
+        s.client.relay_message(&event, &valid);
+        assert!(s.client.is_relay_processed(&event.source_chain, &event.seq));
+        assert!(s.client.is_relay_nonce_used(&event.source_chain, &valid.nonce));
     }
 
     #[test]
