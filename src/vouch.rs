@@ -2416,12 +2416,28 @@ pub fn verify_vouch_inclusion(
 /// `min_stake_stroops` is the total capital that must be committed, and
 /// `min_lock_secs` is the minimum time before those vouches become eligible.
 ///
-/// This view function is read-only — it does not mutate any state.
+/// Results are cached under `DataKey::SybilAttackCost(borrower)` together with
+/// the ledger timestamp at which they were computed. A cached estimate is
+/// reused while it is younger than `SYBIL_ATTACK_COST_CACHE_TTL_SECS`; once it
+/// goes stale the estimate is recomputed and the cache is refreshed.
 pub fn estimate_sybil_attack_cost(
     env: Env,
     borrower: Address,
 ) -> crate::types::SybilAttackCostEstimate {
     let now = env.ledger().timestamp();
+
+    // Serve a fresh cached estimate without recomputing.
+    if let Some(cached) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, crate::types::SybilAttackCostEstimate>(&DataKey::SybilAttackCost(
+            borrower.clone(),
+        ))
+    {
+        if now.saturating_sub(cached.computed_at) < SYBIL_ATTACK_COST_CACHE_TTL_SECS {
+            return cached;
+        }
+    }
 
     let vouches: Vec<VouchRecord> = env
         .storage()
@@ -2461,7 +2477,8 @@ pub fn estimate_sybil_attack_cost(
     // Minimum lock time = SYBIL_MIN_VOUCH_AGE_SECS (24 h) for vouches to be eligible
     let min_lock_secs = SYBIL_REP_MIN_VOUCH_AGE_SECS;
 
-    // Cache the estimate for off-chain consumption (non-critical, best-effort)
+    // Cache the estimate so repeated calls within the TTL are served from
+    // storage instead of recomputing the weighted stake.
     let estimate = crate::types::SybilAttackCostEstimate {
         min_stake_stroops,
         min_lock_secs,
@@ -2476,6 +2493,9 @@ pub fn estimate_sybil_attack_cost(
 
     estimate
 }
+
+/// Freshness window for cached `SybilAttackCostEstimate` values.
+pub const SYBIL_ATTACK_COST_CACHE_TTL_SECS: u64 = 60 * 60;
 
 pub fn vouch_with_sector(
     env: Env,

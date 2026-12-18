@@ -7,6 +7,43 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+/// Topic emitted when a confidential vouch commitment is revealed.
+pub const TOPIC_VOUCH_COMMITMENT_REVEALED: &str = "vouch_commitment_revealed";
+
+/// Topic emitted when a confidential loan commitment is revealed.
+pub const TOPIC_LOAN_COMMITMENT_REVEALED: &str = "loan_commitment_revealed";
+
+/// Builds the payload for a commitment reveal event.
+///
+/// The payload is a compact JSON object with the `voucher`, `borrower`, and
+/// `revealed` fields so indexers and dashboards can decode it uniformly for
+/// both vouch and loan commitment reveals.
+pub fn commitment_reveal_payload(voucher: &str, borrower: &str, revealed: bool) -> String {
+    format!(
+        "{{\"voucher\":\"{}\",\"borrower\":\"{}\",\"revealed\":{}}}",
+        escape_json(voucher),
+        escape_json(borrower),
+        revealed
+    )
+}
+
+/// Escapes a string for safe inclusion in a JSON string literal.
+fn escape_json(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// A single immutable record of an API operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {

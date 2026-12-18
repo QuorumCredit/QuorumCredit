@@ -635,6 +635,11 @@ impl QuorumCreditContract {
         zk_snarks::reveal_commitment_bytes(&env, &commitment, amount, &blinding)?;
 
         env.storage().persistent().set(&revealed_key, &true);
+
+        env.events().publish(
+            (symbol_short!("reveal"), symbol_short!("vouch")),
+            (voucher.clone(), borrower.clone(), true),
+        );
         Ok(())
     }
 
@@ -807,6 +812,11 @@ impl QuorumCreditContract {
         zk_snarks::reveal_commitment_bytes(&env, &commitment, amount, &blinding)?;
 
         env.storage().persistent().set(&revealed_key, &true);
+
+        env.events().publish(
+            (symbol_short!("reveal"), symbol_short!("loan")),
+            (borrower.clone(), true),
+        );
         Ok(())
     }
 
@@ -1231,6 +1241,12 @@ impl QuorumCreditContract {
 
     pub fn vouch_exists(env: Env, voucher: Address, borrower: Address) -> bool {
         vouch::vouch_exists(env, voucher, borrower)
+    }
+
+    /// Estimate the cost of a sybil attack against `borrower`, using the cached
+    /// value when it is still fresh.
+    pub fn estimate_sybil_attack_cost(env: Env, borrower: Address) -> i128 {
+        vouch::estimate_sybil_attack_cost(env, borrower)
     }
 
     pub fn get_reputation(env: Env, borrower: Address) -> u32 {
