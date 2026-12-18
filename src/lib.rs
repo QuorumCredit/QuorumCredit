@@ -4661,6 +4661,18 @@ impl QuorumCreditContract {
         dynamic_interest::get_utilization_rate_config(env)
     }
 
+    /// Preview the effective rate (bps) for a hypothetical loan/capital pair
+    /// using the current utilization config. Read-only (Issue #2276).
+    pub fn calculate_utilization_rate(env: Env, outstanding_loans: i128, total_capital: i128) -> i128 {
+        dynamic_interest::calculate_utilization_rate(&env, outstanding_loans, total_capital)
+    }
+
+    /// Protocol-wide `(outstanding_loans, total_capital, utilization_bps)`
+    /// aggregated from active loans and vouched stake. Read-only (Issue #2276).
+    pub fn get_protocol_utilization(env: Env) -> (i128, i128, i128) {
+        dynamic_interest::compute_protocol_utilization(&env)
+    }
+
     // ── Issue #1245: Loyalty Program with Tiered Rewards ──────────────────────
 
     /// Get the loyalty tier for a user.
