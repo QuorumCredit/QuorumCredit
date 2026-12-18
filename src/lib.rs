@@ -5572,6 +5572,25 @@ impl QuorumCreditContract {
 #[cfg(test)]
 mod sbt_reputation_abi_test;
 
+// ── Issue #2263: SBT lineage reachable through the contract ABI ──────────────
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2263 — Lineage record for an SBT, or `None` if none was registered.
+    pub fn get_sbt_lineage_node(env: Env, sbt_id: u64) -> Option<sbt_lineage::SbtLineageNode> {
+        sbt_lineage::get_sbt_lineage_node(&env, sbt_id)
+    }
+
+    /// Issue #2263 — Ancestor chain for an SBT, starting at `sbt_id` and ending at the root.
+    /// An SBT with no lineage record returns just `[sbt_id]`.
+    pub fn trace_sbt_lineage(env: Env, sbt_id: u64) -> Vec<u64> {
+        sbt_lineage::trace_sbt_lineage(&env, sbt_id)
+    }
+}
+
+#[cfg(test)]
+mod sbt_lineage_abi_test;
+
 // Issue #2008: property-based and invariant test files were never compiled, so
 // `cargo test` and the invariants CI workflow silently skipped them.
 #[cfg(test)]

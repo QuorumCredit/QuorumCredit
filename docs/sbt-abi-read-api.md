@@ -60,7 +60,40 @@ Rules:
 
 ## Lineage (issue #2263)
 
-_Section added in a later commit on this branch._
+Module: `src/sbt_lineage.rs`
+
+| Entry point | Returns |
+| --- | --- |
+| `get_sbt_lineage_node(sbt_id)` | `Option<SbtLineageNode>` |
+| `trace_sbt_lineage(sbt_id)` | `Vec<u64>` — ancestor chain, `sbt_id` first, root last |
+
+`SbtLineageNode`:
+
+- `sbt_id` — the SBT this node describes.
+- `parent_sbt_id` — direct parent; `0` marks a root credential.
+- `holder` — holder address of this SBT.
+- `registered_at` — ledger timestamp when the lineage record was created.
+- `label` — optional human-readable tag such as `"renewal"` or `"delegation"`.
+
+Lineage model: each SBT has at most one parent, so the graph is a forest of chains,
+not a DAG. Example for a three-generation lineage:
+
+```text
+root (id=1, parent=0)
+  └── child (id=2, parent=1)
+        └── grandchild (id=3, parent=2)
+
+trace_sbt_lineage(3) == [3, 2, 1]
+```
+
+Rules:
+
+- Registration (`record_sbt_lineage`) requires admin-threshold approval and is not
+  exposed through the ABI. A lineage record can be written once per SBT; self-parenting
+  is rejected.
+- Traversal stops at a root, at a missing record, on a detected cycle, or after 100
+  hops, so the returned chain is always bounded and always includes `sbt_id`.
+- An SBT with no lineage record returns `[sbt_id]` and no node.
 
 ## Staking (issue #2264)
 
