@@ -721,6 +721,47 @@ pub fn set_reputation_nft(env: Env, admin_signers: Vec<Address>, nft_contract: A
     );
 }
 
+/// Issue #2241: Set the external oracle contract address.
+///
+/// The oracle address is the only supported external integration point for
+/// off-chain price/credit data. It is stored under `DataKey::OracleAddress`
+/// and is read via [`get_oracle_address`]. Passing `None` clears the address
+/// and disables oracle-backed integrations.
+///
+/// Requires admin multi-sig approval.
+pub fn set_oracle_address(
+    env: Env,
+    admin_signers: Vec<Address>,
+    oracle: Option<Address>,
+) {
+    if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::UpdateConfig) {
+        panic_with_error!(&env, err);
+    }
+
+    match oracle {
+        Some(ref addr) => {
+            env.storage().instance().set(&DataKey::OracleAddress, addr);
+        }
+        None => {
+            env.storage().instance().remove(&DataKey::OracleAddress);
+        }
+    }
+
+    env.events().publish(
+        (symbol_short!("admin"), symbol_short!("oracle")),
+        (
+            crate::rbac::first_admin_signer(&env, &admin_signers),
+            oracle,
+            env.ledger().timestamp(),
+        ),
+    );
+}
+
+/// Issue #2241: Read the configured external oracle address, if any.
+pub fn get_oracle_address(env: Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::OracleAddress)
+}
+
 /// Set the minimum allowed vouch stake.
 ///
 /// # Arguments
@@ -2153,6 +2194,16 @@ fn execute_governance_action_internal(
             env.storage()
                 .instance()
                 .set(&DataKey::ReputationNft, nft_contract);
+        }
+        GovernanceAction::SetOracleAddress(oracle) => {
+            match oracle {
+                Some(addr) => {
+                    env.storage().instance().set(&DataKey::OracleAddress, addr);
+                }
+                None => {
+                    env.storage().instance().remove(&DataKey::OracleAddress);
+                }
+            }
         }
         GovernanceAction::SetWhitelistEnabled(enabled) => {
             env.storage()

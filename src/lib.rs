@@ -3079,9 +3079,7 @@ impl QuorumCreditContract {
         bridge::set_token_liquidity_tier(env, admin_signers, token_addr, tier)
     }
 
-    pub fn make_periodic_payment(env: Env, borrower: Address, loan_id: u64, payment: i128) -> Result<(), ContractError> {
-        crate::make_periodic_payment(env, borrower, loan_id, payment)
-    }
+
 
     // ── Issue #883: Loan Term Extension ─────────────────────────────────────
 
