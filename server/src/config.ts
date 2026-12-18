@@ -12,6 +12,8 @@ export interface ServerConfig {
   connectionQueueMax: number;
   /** How often the bridge polls the indexer DB for newly-inserted rows. */
   bridgePollIntervalMs: number;
+  /** Issue #2288: hard deadline for graceful shutdown before the process is forced to exit. */
+  shutdownTimeoutMs: number;
   /** How long a bridge leader lock is held before it must be renewed. */
   leaderLockTtlMs: number;
   instanceId: string;
@@ -147,6 +149,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     },
     connectionQueueMax: envInt("CONN_QUEUE_MAX", 500),
     bridgePollIntervalMs: envInt("BRIDGE_POLL_INTERVAL_MS", 250),
+    shutdownTimeoutMs: envInt("SHUTDOWN_TIMEOUT_MS", 10_000),
     leaderLockTtlMs: envInt("LEADER_LOCK_TTL_MS", 5000),
     instanceId: env.INSTANCE_ID ?? `inst-${process.pid}-${Math.random().toString(36).slice(2, 8)}`,
     serviceVersion: env.SERVICE_VERSION ?? "dev",

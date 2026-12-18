@@ -21,6 +21,13 @@ import { buildApiRateLimiter } from "./auth/apiRateLimiter.js";
 import { loadApiKeyStore } from "./auth/apiKeyStore.js";
 // Issue #1751 — Multi-Region API Availability: start the health-check loop
 import { regionHealthChecker } from "./http/crossRegionReplication.js";
+// Issue #2288: graceful shutdown with awaited closes and a deadline.
+import {
+  closeHttpServer,
+  closeSocketIoServer,
+  closeWebSocketServer,
+  runGracefulShutdown,
+} from "./shutdown.js";
 
 export function buildBus(redisUrl: string | undefined): PubSubBus {
   if (redisUrl) return new RedisBus(redisUrl);
@@ -86,7 +93,7 @@ async function main(): Promise<void> {
     }));
   });
 
-  attachLoanSocketServer({
+  const loanSocketServer = attachLoanSocketServer({
     httpServer,
     bus,
     store,
@@ -97,7 +104,7 @@ async function main(): Promise<void> {
     redisUrl: config.redisUrl,
   });
 
-  attachMetricsWsServer({
+  const metricsWsServer = attachMetricsWsServer({
     httpServer,
     bus,
     store,
@@ -108,7 +115,7 @@ async function main(): Promise<void> {
   });
 
   // Issue #1743: real-time credential status updates.
-  attachCredentialStatusWsServer({
+  const credentialStatusWsServer = attachCredentialStatusWsServer({
     httpServer,
     authSecret: config.authSecret,
     revocationStore,
@@ -127,20 +134,35 @@ async function main(): Promise<void> {
     });
   });
 
-  const shutdown = async (): Promise<void> => {
-    await bridge.stop();
-    regionHealthChecker.stop(); // Issue #1751
-    httpServer.close();
-    await bus.close();
-    await revocationStore.close();
-    await apiRateLimiter.close();
-    await rpcClient.close();
-    await paymentStore.close();
-    defaultIdempotencyStore.close();
-    process.exit(0);
+  let shuttingDown = false;
+  const shutdown = (): void => {
+    // A second signal while draining must not start a second sequence.
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void runGracefulShutdown(
+      [
+        { name: "bridge", run: () => bridge.stop() },
+        { name: "region-health-checker", run: () => regionHealthChecker.stop() }, // Issue #1751
+        { name: "loan-socket-server", run: () => closeSocketIoServer(loanSocketServer) },
+        { name: "metrics-ws-server", run: () => closeWebSocketServer(metricsWsServer) },
+        { name: "credential-status-ws-server", run: () => closeWebSocketServer(credentialStatusWsServer) },
+        { name: "http-server", run: () => closeHttpServer(httpServer) },
+        { name: "pubsub-bus", run: () => bus.close() },
+        { name: "revocation-store", run: () => revocationStore.close() },
+        { name: "api-rate-limiter", run: () => apiRateLimiter.close() },
+        { name: "rpc-client", run: () => rpcClient.close() },
+        { name: "payment-store", run: () => paymentStore.close() },
+        { name: "idempotency-store", run: () => defaultIdempotencyStore.close() },
+      ],
+      {
+        timeoutMs: config.shutdownTimeoutMs,
+        exit: (code) => process.exit(code),
+        log: (message, detail) => logger.error(message, detail ? { error: detail } : undefined),
+      }
+    );
   };
-  process.on("SIGINT", () => void shutdown());
-  process.on("SIGTERM", () => void shutdown());
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 }
 
 const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
