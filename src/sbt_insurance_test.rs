@@ -60,6 +60,10 @@ fn test_register_sbt_insurance_refuses_non_owner() {
         );
         assert_eq!(res, Err(ContractError::UnauthorizedCaller));
 
+    });
+
+    // A separate frame: each call authorizes independently.
+    env.as_contract(&contract_id, || {
         // SBT with no owner record also fails
         let res_no_owner = register_sbt_insurance(
             &env,
@@ -174,10 +178,76 @@ fn test_cancellation_releases_committed_coverage() {
 
         assert_eq!(get_sbt_insurance_committed_coverage(&env), 40_000);
 
+    });
+
+    // A separate frame: each call authorizes independently.
+    env.as_contract(&contract_id, || {
         // Cancel policy
         cancel_sbt_insurance(&env, admins.clone(), 3).expect("cancel should succeed");
 
         // Committed coverage is released
         assert_eq!(get_sbt_insurance_committed_coverage(&env), 0);
     });
+}
+
+// ── Issue #2265: the same flows through the contract ABI ─────────────────────
+
+#[test]
+fn test_abi_cancelled_policy_releases_committed_coverage() {
+    let (env, admin, token, contract_id, client) = setup();
+    let owner = Address::generate(&env);
+    let admins = Vec::from_array(&env, [admin]);
+    StellarAssetClient::new(&env, &token).mint(&contract_id, &100_000);
+    StellarAssetClient::new(&env, &token).mint(&owner, &10_000);
+
+    client.set_sbt_owner(&admins, &7, &owner);
+    client.register_sbt_insurance(&admins, &7, &owner, &40_000, &1_000);
+    assert_eq!(client.get_sbt_committed_coverage(), 40_000);
+
+    client.cancel_sbt_insurance(&admins, &7);
+
+    assert_eq!(client.get_sbt_committed_coverage(), 0);
+    assert_eq!(
+        client.try_file_sbt_insurance_claim(&owner, &7, &1, &Bytes::new(&env)),
+        Err(Ok(ContractError::InvalidStateTransition))
+    );
+}
+
+#[test]
+fn test_abi_paid_claim_releases_whole_commitment() {
+    let (env, admin, token, contract_id, client) = setup();
+    let owner = Address::generate(&env);
+    let admins = Vec::from_array(&env, [admin]);
+    StellarAssetClient::new(&env, &token).mint(&contract_id, &100_000);
+    StellarAssetClient::new(&env, &token).mint(&owner, &10_000);
+
+    client.set_sbt_owner(&admins, &8, &owner);
+    client.register_sbt_insurance(&admins, &8, &owner, &40_000, &1_000);
+    client.file_sbt_insurance_claim(&owner, &8, &15_000, &Bytes::from_slice(&env, b"loss"));
+    client.approve_sbt_insurance_claim(&admins, &8);
+
+    assert_eq!(client.get_sbt_committed_coverage(), 0);
+    assert_eq!(client.get_sbt_insurance(&8).total_paid_out, 15_000);
+    assert_eq!(client.get_sbt_insurance_payouts(&8).len(), 1);
+}
+
+#[test]
+fn test_abi_insurance_fund_is_not_counted_as_sbt_reserve() {
+    let (env, admin, token, contract_id, client) = setup();
+    let owner = Address::generate(&env);
+    let admins = Vec::from_array(&env, [admin]);
+    StellarAssetClient::new(&env, &token).mint(&contract_id, &100_000);
+    StellarAssetClient::new(&env, &token).mint(&owner, &10_000);
+    env.as_contract(&contract_id, || {
+        env.storage()
+            .instance()
+            .set(&crate::types::DataKey::InsuranceFund, &90_000i128);
+    });
+
+    client.set_sbt_owner(&admins, &9, &owner);
+
+    assert_eq!(
+        client.try_register_sbt_insurance(&admins, &9, &owner, &40_000, &1_000),
+        Err(Ok(ContractError::InsufficientYieldReserve))
+    );
 }

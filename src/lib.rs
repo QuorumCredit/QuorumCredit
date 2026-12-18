@@ -233,6 +233,8 @@ mod loan_cart_test;
 mod repay_validation_test;
 mod sbt_stake_not_unlocked_test;
 mod sbt_marketplace_ownership_test;
+#[cfg(test)]
+mod sbt_insurance_test;
 mod weighted_stake_overflow_test;
 mod diversification_empty_history_test;
 mod loan_accrued_interest_overflow_test;
@@ -5626,3 +5628,84 @@ mod property_based_test;
 mod property_based_invariants_test;
 #[cfg(test)]
 mod invariants_test;
+
+// ── Issue #2265: SBT insurance entrypoints ───────────────────────────────────
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Record `owner` as the holder of `sbt_id`. Admin-gated: this record
+    /// decides who may be insured, so it must not be self-asserted.
+    pub fn set_sbt_owner(env: Env, admin_signers: Vec<Address>, sbt_id: u64, owner: Address) {
+        helpers::require_admin_approval(&env, &admin_signers);
+        sbt_insurance::set_sbt_owner(&env, sbt_id, &owner);
+    }
+
+    pub fn get_sbt_owner(env: Env, sbt_id: u64) -> Option<Address> {
+        sbt_insurance::get_sbt_owner(&env, sbt_id)
+    }
+
+    /// Buy a policy: collects `premium` from `holder`, who must own `sbt_id`
+    /// and sign, alongside admin approval.
+    pub fn register_sbt_insurance(
+        env: Env,
+        admin_signers: Vec<Address>,
+        sbt_id: u64,
+        holder: Address,
+        coverage_amount: i128,
+        premium: i128,
+    ) -> Result<(), ContractError> {
+        sbt_insurance::register_sbt_insurance(
+            &env,
+            admin_signers,
+            sbt_id,
+            holder,
+            coverage_amount,
+            premium,
+        )
+    }
+
+    pub fn file_sbt_insurance_claim(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        claim_amount: i128,
+        reason: Bytes,
+    ) -> Result<(), ContractError> {
+        sbt_insurance::file_sbt_insurance_claim(&env, holder, sbt_id, claim_amount, reason)
+    }
+
+    pub fn approve_sbt_insurance_claim(
+        env: Env,
+        admin_signers: Vec<Address>,
+        sbt_id: u64,
+    ) -> Result<(), ContractError> {
+        sbt_insurance::approve_sbt_insurance_claim(&env, admin_signers, sbt_id)
+    }
+
+    pub fn cancel_sbt_insurance(
+        env: Env,
+        admin_signers: Vec<Address>,
+        sbt_id: u64,
+    ) -> Result<(), ContractError> {
+        sbt_insurance::cancel_sbt_insurance(&env, admin_signers, sbt_id)
+    }
+
+    pub fn get_sbt_insurance(
+        env: Env,
+        sbt_id: u64,
+    ) -> Result<sbt_insurance::SbtInsuranceRecord, ContractError> {
+        sbt_insurance::get_sbt_insurance(&env, sbt_id)
+    }
+
+    pub fn get_sbt_insurance_payouts(
+        env: Env,
+        sbt_id: u64,
+    ) -> Result<Vec<sbt_insurance::SbtInsurancePayoutEntry>, ContractError> {
+        sbt_insurance::get_sbt_insurance_payouts(&env, sbt_id)
+    }
+
+    /// Total coverage currently committed across SBT insurance policies.
+    pub fn get_sbt_committed_coverage(env: Env) -> i128 {
+        sbt_insurance::get_sbt_insurance_committed_coverage(&env)
+    }
+}
