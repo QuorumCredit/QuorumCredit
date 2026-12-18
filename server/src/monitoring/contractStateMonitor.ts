@@ -14,6 +14,10 @@
  *                      of its previous magnitude.
  */
 import { metrics } from "../http/metricsRegistry.js";
+import { logger } from "../logging/logger.js";
+import { getInstanceId } from "../logging/instanceId.js";
+
+const log = logger.child({ instance: getInstanceId(), component: "contract-state-monitor" });
 
 export type StateValue = number | string | boolean;
 
@@ -202,7 +206,11 @@ export class ContractStateMonitor {
       try {
         listener(anomaly);
       } catch (error) {
-        console.error("[contractStateMonitor] alert listener failed", error);
+        log.error("alert listener failed", {
+          key: anomaly.key,
+          kind: anomaly.kind,
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
     }
   }

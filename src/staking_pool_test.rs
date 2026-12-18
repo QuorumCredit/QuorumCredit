@@ -5,7 +5,9 @@
 use crate::types::{DataKey, StakingPool};
 use crate::{ContractError, QuorumCreditContract, QuorumCreditContractClient};
 use soroban_sdk::{
-    testutils::Address as _, token::StellarAssetClient, Address, Env, Vec,
+    testutils::{Address as _, Ledger},
+    token::StellarAssetClient,
+    Address, Env, Vec,
 };
 
 const DAY: u64 = 24 * 60 * 60;
@@ -91,6 +93,35 @@ fn test_claim_yield_does_not_delay_queued_unstake() {
     set_time(&env, t0 + DAY);
     let returned = client.process_unstake(&pool_id, &staker);
     assert_eq!(returned, stake);
+}
+
+#[test]
+fn staking_more_preserves_the_original_unstake_deadline() {
+    let (env, contract_id, admin, token) = setup();
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+    let signers = Vec::from_array(&env, [admin]);
+    let pool_id = client.create_staking_pool(&signers, &token);
+    let staker = Address::generate(&env);
+    StellarAssetClient::new(&env, &token).mint(&staker, &1_250);
+
+    let queued_at = 1_000_000;
+    set_time(&env, queued_at);
+    client.stake_capital(&pool_id, &staker, &1_000);
+    client.queue_unstake(&pool_id, &staker, &1_000);
+
+    set_time(&env, queued_at + DAY / 2);
+    client.stake_capital(&pool_id, &staker, &250);
+
+    set_time(&env, queued_at + DAY - 1);
+    assert!(matches!(
+        client.try_process_unstake(&pool_id, &staker),
+        Err(Ok(ContractError::TimelockNotReady))
+    ));
+    set_time(&env, queued_at + DAY);
+    assert_eq!(client.process_unstake(&pool_id, &staker), 1_000);
+    let position = client.get_staker_position(&pool_id, &staker);
+    assert_eq!(position.amount, 250);
+    assert!(!position.pending_unstake);
 }
 
 // ── #2057: rounding remainder must not be debited from the reserve ───────────
