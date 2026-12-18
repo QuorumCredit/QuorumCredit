@@ -34,7 +34,7 @@ struct AttestorState {
     active_stake: HashMap<String, f64>,
 }
 
-fn register<C: Collector + Clone>(registry: &Registry, c: C) -> C {
+fn register<C: Collector + Clone + 'static>(registry: &Registry, c: C) -> C {
     registry
         .register(Box::new(c.clone()))
         .expect("metric registration failed");
@@ -369,7 +369,8 @@ impl IndexerMetrics {
         let event_stake = event_stake.max(0.0);
 
         let key = (attestor.to_string(), borrower.to_string());
-        let mut state = self.attestor_state.lock().unwrap();
+        let mut guard = self.attestor_state.lock().unwrap();
+        let state = &mut *guard;
         let previous = state.vouches.get(&key).copied().unwrap_or(0.0);
         let current = match event.action.as_str() {
             "create" | "increase" => previous + event_stake,

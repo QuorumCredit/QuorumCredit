@@ -165,8 +165,7 @@ pub fn record_performance_factors(
 fn loan_outcome(status: &LoanStatus) -> LoanOutcome {
     match status {
         LoanStatus::Repaid => LoanOutcome::Success,
-        LoanStatus::Defaulted | LoanStatus::PartialDefault => LoanOutcome::Failure,
-        LoanStatus::ForgivenDefault => LoanOutcome::Failure,
+        LoanStatus::Defaulted => LoanOutcome::Failure,
         LoanStatus::Active | LoanStatus::None => LoanOutcome::Pending,
     }
 }

@@ -60,10 +60,37 @@ pub struct PortfolioRecommendation {
     pub priority: u32, // 1 = high, 2 = medium, 3 = low
 }
 
+/// Longest prefix of a loan purpose scanned for sector and region keywords.
+const PURPOSE_SCAN_BYTES: usize = 256;
+
+/// ASCII-lowercased copy of a loan purpose that supports substring search.
+struct LowerText {
+    buf: [u8; PURPOSE_SCAN_BYTES],
+    len: usize,
+}
+
+impl LowerText {
+    fn new(text: &String) -> Self {
+        let mut buf = [0u8; PURPOSE_SCAN_BYTES];
+        let mut len = 0;
+        for byte in text.to_bytes().iter().take(PURPOSE_SCAN_BYTES) {
+            buf[len] = byte.to_ascii_lowercase();
+            len += 1;
+        }
+        LowerText { buf, len }
+    }
+
+    fn contains(&self, needle: &str) -> bool {
+        self.buf[..self.len]
+            .windows(needle.len())
+            .any(|w| w == needle.as_bytes())
+    }
+}
+
 /// Extract sector from loan purpose string.
 /// Simple heuristic-based approach using keywords in the purpose description.
 fn extract_sector_from_purpose(env: &Env, purpose: &String) -> String {
-    let purpose_lower = purpose.to_lowercase();
+    let purpose_lower = LowerText::new(purpose);
 
     if purpose_lower.contains("agriculture") || purpose_lower.contains("farm") {
         String::from_slice(env, "agriculture")
@@ -89,7 +116,7 @@ fn extract_sector_from_purpose(env: &Env, purpose: &String) -> String {
 /// Extract geographic region from loan purpose or other metadata.
 /// This is a simplified implementation that can be enhanced with more sophisticated location detection.
 fn extract_region_from_loan(env: &Env, loan: &LoanRecord) -> String {
-    let purpose_lower = loan.loan_purpose.to_lowercase();
+    let purpose_lower = LowerText::new(&loan.loan_purpose);
 
     // Simple region detection based on keywords in loan purpose
     if purpose_lower.contains("north") || purpose_lower.contains("northern") {

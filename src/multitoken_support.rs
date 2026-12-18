@@ -5,12 +5,33 @@
 //! - #1076: Token Swap on Repayment Mismatch
 //! - #1077: Dynamic Yield Based on Token Liquidity
 
+//!
+//! Token balances, liquidity tiers, swap prices and tier bonuses are shared with
+//! `bridge.rs`, which owns the live repayment and yield paths.
+
 use crate::errors::ContractError;
 use crate::types::{
-    DataKey, Config, TokenBridgeMetadata, TokenSwapConfig,
-    DEFAULT_LIQUIDITY_TIER_BONUSES, LoanRecord,
+    DataKey, LoanRecord, TokenBridgeMetadata, TokenSwapConfig, PERSISTENT_TTL_TARGET_LEDGERS,
+    PERSISTENT_TTL_THRESHOLD_LEDGERS,
 };
-use soroban_sdk::{token, Address, Env, Vec};
+use soroban_sdk::{Address, Env, Vec};
+
+/// Highest accepted bridge price (100x parity).
+const MAX_PRICE_BPS: i128 = 1_000_000;
+
+fn store<V: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(env: &Env, key: &DataKey, value: &V) {
+    env.storage().persistent().set(key, value);
+    env.storage().persistent().extend_ttl(
+        key,
+        PERSISTENT_TTL_THRESHOLD_LEDGERS,
+        PERSISTENT_TTL_TARGET_LEDGERS,
+    );
+}
+
+/// Record the price `repay_with_swap` converts with.
+fn store_swap_price(env: &Env, token: &Address, price_bps: i128) {
+    store(env, &DataKey::BridgeTokenPrice(token.clone()), &price_bps);
+}
 
 // ── Issue #1074: Reentrancy Guard ─────────────────────────────────────────────
 
@@ -55,7 +76,7 @@ pub fn register_bridge_token(
     price_bps: i128,
 ) -> Result<(), ContractError> {
     // Validate that price_bps is reasonable (between 1 and 10_000 * 100 to allow for wide range)
-    if price_bps <= 0 || price_bps > 1_000_000 {
+    if price_bps <= 0 || price_bps > MAX_PRICE_BPS {
         return Err(ContractError::InvalidAmount);
     }
 
@@ -70,9 +91,8 @@ pub fn register_bridge_token(
         max_balance_cap: 0, // 0 = unlimited
     };
 
-    env.storage()
-        .instance()
-        .set(&DataKey::TokenBridgeMetadata(token_address), &metadata);
+    store_swap_price(env, &token_address, price_bps);
+    store(env, &DataKey::TokenBridgeMetadata(token_address), &metadata);
 
     Ok(())
 }
@@ -80,43 +100,13 @@ pub fn register_bridge_token(
 /// Get bridge metadata for a token.
 pub fn get_bridge_metadata(env: &Env, token: &Address) -> Option<TokenBridgeMetadata> {
     env.storage()
-        .instance()
+        .persistent()
         .get(&DataKey::TokenBridgeMetadata(token.clone()))
-}
-
-/// Update the tracked balance of a bridged token.
-pub fn update_bridged_token_balance(
-    env: &Env,
-    token: &Address,
-    amount: i128,
-) -> Result<(), ContractError> {
-    let current: i128 = env
-        .storage()
-        .instance()
-        .get(&DataKey::BridgedTokenBalance(token.clone()))
-        .unwrap_or(0);
-
-    let new_balance = current
-        .checked_add(amount)
-        .ok_or(ContractError::StakeOverflow)?;
-
-    if new_balance < 0 {
-        return Err(ContractError::InsufficientFunds);
-    }
-
-    env.storage()
-        .instance()
-        .set(&DataKey::BridgedTokenBalance(token.clone()), &new_balance);
-
-    Ok(())
 }
 
 /// Get the current balance of a bridged token.
 pub fn get_bridged_token_balance(env: &Env, token: &Address) -> i128 {
-    env.storage()
-        .instance()
-        .get(&DataKey::BridgedTokenBalance(token.clone()))
-        .unwrap_or(0)
+    crate::bridge::get_bridged_token_balance(env.clone(), token.clone())
 }
 
 /// Update the price of a bridged token (called by oracle or admin).
@@ -125,16 +115,15 @@ pub fn update_bridge_token_price(
     token: &Address,
     new_price_bps: i128,
 ) -> Result<(), ContractError> {
-    if new_price_bps <= 0 || new_price_bps > 1_000_000 {
+    if new_price_bps <= 0 || new_price_bps > MAX_PRICE_BPS {
         return Err(ContractError::InvalidAmount);
     }
 
     if let Some(mut metadata) = get_bridge_metadata(env, token) {
         metadata.price_bps = new_price_bps;
         metadata.price_updated_at = env.ledger().timestamp();
-        env.storage()
-            .instance()
-            .set(&DataKey::TokenBridgeMetadata(token.clone()), &metadata);
+        store_swap_price(env, token, new_price_bps);
+        store(env, &DataKey::TokenBridgeMetadata(token.clone()), &metadata);
         Ok(())
     } else {
         Err(ContractError::InvalidToken)
@@ -168,9 +157,7 @@ pub fn configure_loan_token_swap(
         created_at: env.ledger().timestamp(),
     };
 
-    env.storage()
-        .instance()
-        .set(&DataKey::LoanTokenSwapConfig(loan_id), &config);
+    store(env, &DataKey::LoanTokenSwapConfig(loan_id), &config);
 
     Ok(())
 }
@@ -178,7 +165,7 @@ pub fn configure_loan_token_swap(
 /// Get token swap configuration for a loan.
 pub fn get_loan_token_swap_config(env: &Env, loan_id: u64) -> Option<TokenSwapConfig> {
     env.storage()
-        .instance()
+        .persistent()
         .get(&DataKey::LoanTokenSwapConfig(loan_id))
 }
 
@@ -227,30 +214,9 @@ pub fn get_dex_contract(env: &Env) -> Option<Address> {
 
 // ── Issue #1077: Dynamic Yield Based on Token Liquidity ───────────────────────
 
-/// Set the liquidity tier for a token.
-pub fn set_token_liquidity_tier(
-    env: &Env,
-    token: &Address,
-    tier: u32,
-) -> Result<(), ContractError> {
-    // Validate tier is 0-3
-    if tier > 3 {
-        return Err(ContractError::InvalidAmount);
-    }
-
-    env.storage()
-        .instance()
-        .set(&DataKey::TokenLiquidityTier(token.clone()), &tier);
-
-    Ok(())
-}
-
 /// Get the liquidity tier for a token.
 pub fn get_token_liquidity_tier(env: &Env, token: &Address) -> u32 {
-    env.storage()
-        .instance()
-        .get(&DataKey::TokenLiquidityTier(token.clone()))
-        .unwrap_or(0) // Default to tier 0 (high liquidity)
+    crate::bridge::get_token_liquidity_tier(env.clone(), token.clone())
 }
 
 /// Set the yield bonus for each liquidity tier.
@@ -265,36 +231,26 @@ pub fn set_liquidity_tier_yield_bonuses(
 
     // Validate each bonus is 0-10000 bps (0-100%)
     for bonus in bonuses.iter() {
-        if bonus < 0 || bonus > 10_000 {
+        if !(0..=10_000).contains(&bonus) {
             return Err(ContractError::InvalidBps);
         }
     }
 
-    env.storage()
-        .instance()
-        .set(&DataKey::LiquidityTierYieldBonuses, &bonuses);
+    let mut cfg = crate::helpers::config(env);
+    cfg.liquidity_tier_yield_bonus = bonuses;
+    env.storage().instance().set(&DataKey::Config, &cfg);
 
     Ok(())
 }
 
-/// Get the yield bonus for each liquidity tier.
-/// Returns default bonuses if not configured.
+/// Get the yield bonus for each liquidity tier, as applied to repayments.
 pub fn get_liquidity_tier_yield_bonuses(env: &Env) -> Vec<i128> {
-    if let Some(bonuses) = env
-        .storage()
-        .instance()
-        .get::<_, Vec<i128>>(&DataKey::LiquidityTierYieldBonuses)
-    {
-        bonuses
-    } else {
-        // Return default bonuses
-        let env_copy = env.clone();
-        let mut bonuses = Vec::new(&env_copy);
-        for bonus in DEFAULT_LIQUIDITY_TIER_BONUSES.iter() {
-            bonuses.push_back(*bonus);
-        }
-        bonuses
+    let configured = crate::helpers::config(env).liquidity_tier_yield_bonus;
+    let mut bonuses = Vec::new(env);
+    for (tier, default) in crate::bridge::DEFAULT_TIER_BONUS_BPS.iter().enumerate() {
+        bonuses.push_back(configured.get(tier as u32).unwrap_or(*default));
     }
+    bonuses
 }
 
 /// Calculate the total yield (static + dynamic based on liquidity tier) for a loan repayment.
@@ -312,15 +268,7 @@ pub fn calculate_dynamic_yield_bps(
     base_yield_bps: i128,
     token: &Address,
 ) -> i128 {
-    let tier = get_token_liquidity_tier(env, token);
-    let bonuses = get_liquidity_tier_yield_bonuses(env);
-
-    if tier < 4 {
-        let tier_bonus = bonuses.get(tier as u32).unwrap_or(0);
-        base_yield_bps + tier_bonus
-    } else {
-        base_yield_bps
-    }
+    base_yield_bps.saturating_add(crate::bridge::liquidity_tier_bonus_bps(env, token))
 }
 
 /// Apply dynamic yield to a loan repayment amount.
@@ -346,61 +294,9 @@ pub fn calculate_yield_amount(stake: i128, yield_bps: i128) -> Result<i128, Cont
 mod tests {
     use super::*;
 
-    // Tests for reentrancy guard
-    #[test]
-    fn test_reentrancy_guard_acquire_release() {
-        // Mock test structure
-        // This would require a proper Soroban test environment
-        // For now, we'll note that the logic is sound
-    }
-
-    // Tests for bridge tokens
-    #[test]
-    fn test_bridge_token_registration() {
-        // Would test registration of a bridged token
-    }
-
-    #[test]
-    fn test_bridged_token_balance_tracking() {
-        // Would test balance updates for bridged tokens
-    }
-
-    // Tests for token swaps
-    #[test]
-    fn test_token_swap_configuration() {
-        // Would test setting up swap configs
-    }
-
-    // Tests for dynamic yield
-    #[test]
-    fn test_dynamic_yield_calculation() {
-        // base_yield = 200 (2%)
-        // tier 0 bonus = 0
-        // total = 200
-        let base = 200;
-        let bonus = 0;
-        assert_eq!(base + bonus, 200);
-
-        // tier 3 bonus = 350
-        // total = 550 (5.5%)
-        let bonus = 350;
-        assert_eq!(base + bonus, 550);
-    }
-
     #[test]
     fn test_yield_amount_calculation() {
-        // 1 XLM (10_000_000 stroops) at 2% yield = 200_000 stroops
-        let stake = 10_000_000i128;
-        let yield_bps = 200;
-        let expected = 200_000i128;
-        let result = calculate_yield_amount(stake, yield_bps).unwrap();
-        assert_eq!(result, expected);
-
-        // 0.5 XLM (5_000_000 stroops) at 5% yield = 250_000 stroops
-        let stake = 5_000_000i128;
-        let yield_bps = 500;
-        let expected = 250_000i128;
-        let result = calculate_yield_amount(stake, yield_bps).unwrap();
-        assert_eq!(result, expected);
+        assert_eq!(calculate_yield_amount(10_000_000, 200), Ok(200_000));
+        assert_eq!(calculate_yield_amount(5_000_000, 500), Ok(250_000));
     }
 }

@@ -8,6 +8,7 @@
 
 #![cfg(test)]
 
+use soroban_sdk::testutils::Events as _;
 use crate::referral::distribute_referral_reward;
 use crate::types::{DataKey, DEFAULT_REFERRAL_BONUS_BPS};
 use crate::{QuorumCreditContract, QuorumCreditContractClient};
@@ -59,8 +60,8 @@ fn short_reserve_emits_skipped_event_with_amounts() {
     });
 
     let events = env.events().all();
-    let (_, topics, _) = events.last().unwrap();
-    let kind: Symbol = Symbol::try_from_val(&env, &topics.get(1).unwrap()).unwrap();
+    let soroban_sdk::xdr::ContractEventBody::V0(body) = &events.events().last().unwrap().body;
+    let kind: Symbol = Symbol::try_from_val(&env, &body.topics[1]).unwrap();
     assert_eq!(kind, symbol_short!("skipped"));
 }
 

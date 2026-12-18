@@ -59,7 +59,7 @@ mod contingent_loan_tests {
 
         // Setup: create vouch
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Request initial loan (will be converted to contingent)
         s.client.request_loan(
@@ -83,7 +83,7 @@ mod contingent_loan_tests {
 
         // Setup
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Request loan
         s.client.request_loan(
@@ -111,7 +111,7 @@ mod contingent_loan_tests {
 
         // Setup
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Request loan with oracle condition
         s.client.request_loan(
@@ -148,9 +148,9 @@ mod contingent_loan_tests {
         token_client.mint(&voucher2, &20_000_000);
         token_client.mint(&voucher3, &20_000_000);
 
-        s.client.vouch(&voucher1, &borrower1, &20_000_000, &s.token, &None);
-        s.client.vouch(&voucher2, &borrower2, &20_000_000, &s.token, &None);
-        s.client.vouch(&voucher3, &borrower3, &20_000_000, &s.token, &None);
+        s.client.vouch(&voucher1, &borrower1, &20_000_000, &s.token);
+        s.client.vouch(&voucher2, &borrower2, &20_000_000, &s.token);
+        s.client.vouch(&voucher3, &borrower3, &20_000_000, &s.token);
 
         // Create loans
         s.client.request_loan(
@@ -197,7 +197,7 @@ mod contingent_loan_tests {
         let token_client = StellarAssetClient::new(&s.env, &s.token);
         token_client.mint(&voucher, &10_000_000);
 
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Create loan
         s.client.request_loan(
@@ -221,7 +221,7 @@ mod contingent_loan_tests {
 
         // Setup
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Create and track loan
         s.client.request_loan(
@@ -250,7 +250,7 @@ mod contingent_loan_tests {
 
         // Setup
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Create loan with price condition
         s.client.request_loan(
@@ -274,7 +274,7 @@ mod contingent_loan_tests {
 
         // Setup
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Create loan
         s.client.request_loan(

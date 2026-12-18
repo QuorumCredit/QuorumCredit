@@ -598,6 +598,7 @@ mod tests {
     /// Seed an `Open` market with the given close/resolve times.
     fn seed_open_market(env: &Env, contract_id: &Address, closes_at: u64, resolves_at: u64) {
         let market = PredictionMarket {
+            token: Address::generate(&env),
             id: 1,
             description: make_description(env),
             rate_threshold_bps: 300,
@@ -622,6 +623,7 @@ mod tests {
         let now = env.ledger().timestamp();
         let huge = i128::MAX / 2;
         let market = PredictionMarket {
+            token: Address::generate(&env),
             id: market_id,
             description: make_description(&env),
             rate_threshold_bps: 300,
@@ -651,7 +653,7 @@ mod tests {
                 &DataKey::MarketPosition(market_id, participant.clone()),
                 &position,
             );
-            claim_payout(&env, participant.clone(), market_id, token)
+            claim_payout(&env, participant.clone(), market_id)
         });
         assert_eq!(result, Err(ContractError::ArithmeticError));
     }
@@ -840,7 +842,7 @@ mod tests {
         assert_eq!(result, Err(ContractError::VotingPeriodEnded));
     }
 
-    fn setup_with_admin() -> (Env, Address, Address, Address) {
+    fn setup_with_market_actors() -> (Env, Address, Address, Address) {
         let env = Env::default();
         env.mock_all_auths();
         let deployer = Address::generate(&env);
@@ -855,7 +857,7 @@ mod tests {
 
     #[test]
     fn test_create_market_rejects_token_not_on_allowlist() {
-        let (env, contract_id, admin, _token) = setup_with_admin();
+        let (env, contract_id, admin, _token) = setup_with_market_actors();
         let signers = Vec::from_array(&env, [admin]);
         let rogue = Address::generate(&env);
         let now = env.ledger().timestamp();
@@ -875,7 +877,7 @@ mod tests {
 
     #[test]
     fn test_market_token_is_fixed_at_creation_and_used_for_stakes() {
-        let (env, contract_id, admin, token) = setup_with_admin();
+        let (env, contract_id, admin, token) = setup_with_market_actors();
         let signers = Vec::from_array(&env, [admin]);
         let now = env.ledger().timestamp();
         let market_id = env

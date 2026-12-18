@@ -49,7 +49,7 @@ mod request_loan_yield_tests {
     fn do_vouch(s: &Setup, borrower: &Address, stake: i128) {
         let voucher = Address::generate(&s.env);
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &stake);
-        s.client.vouch(&voucher, borrower, &stake, &s.token, &None);
+        s.client.vouch(&voucher, borrower, &stake, &s.token);
     }
 
     fn yield_distribution_sum(s: &Setup, loan_id: u64) -> i128 {

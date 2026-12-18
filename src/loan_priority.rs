@@ -10,7 +10,7 @@
 /// priority tranche structure.  The single-queue callers now pass an explicit
 /// `pool_id`; `PriorityDataKey::Queue` has been replaced with
 /// `PriorityDataKey::Queue(u64)`.
-use soroban_sdk::{contracttype, symbol_short, Address, Env, Vec};
+use soroban_sdk::{contracttype, symbol_short, token, Address, Env, Vec};
 
 use crate::errors::ContractError;
 use crate::helpers;
@@ -277,7 +277,7 @@ pub fn route_default_proceeds(
 
     // #1392: clear the queue now that this batch has actually been paid out —
     // see the double-payout guard note in the doc comment above.
-    env.storage().persistent().remove(&PriorityDataKey::Queue);
+    env.storage().persistent().remove(&PriorityDataKey::Queue(pool_id));
 
     env.events().publish(
         (symbol_short!("prio"), symbol_short!("waterfl")),

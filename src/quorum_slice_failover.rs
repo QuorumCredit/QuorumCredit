@@ -83,6 +83,7 @@ pub enum FailoverTrigger {
 }
 
 /// Storage key for failover data
+#[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FailoverDataKey {
     /// Stores FailoverConfig

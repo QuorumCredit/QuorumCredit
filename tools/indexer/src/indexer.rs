@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use crate::db::{Event, Store};
 use crate::metrics::IndexerMetrics;
 use crate::rpc::{SorobanEvent, SorobanRpc};

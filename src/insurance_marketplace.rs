@@ -181,7 +181,7 @@ pub fn load_claim(env: &Env, claim_id: u64) -> Result<InsuranceClaim, ContractEr
 /// Any unrecognised tag **also** falls back to `StaticRateProvider` and emits
 /// a `ins_warn / fallback` event so operators can observe the downgrade.
 /// When a real off-chain adapter is integrated, add a new arm here.
-fn dispatch_quote_provider(
+pub(crate) fn dispatch_quote_provider(
     env: &Env,
     provider: &InsuranceProvider,
     product: &InsuranceProduct,

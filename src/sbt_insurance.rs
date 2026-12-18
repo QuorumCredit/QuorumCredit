@@ -33,6 +33,7 @@
 //! - `register_sbt_insurance` — admin-threshold approval.
 //! - `file_sbt_insurance_claim` — signed by `holder`.
 //! - `approve_sbt_insurance_claim` — admin-threshold approval.
+//! - `set_sbt_owner` — admin-threshold approval at the contract entrypoint.
 //! - `get_sbt_insurance` / `get_sbt_insurance_payouts` — public read.
 
 #![allow(unused)]
@@ -166,6 +167,14 @@ pub fn set_sbt_owner(env: &Env, sbt_id: u64, owner: &Address) {
     );
 }
 
+/// Contract balance that can back SBT coverage: everything except what is
+/// earmarked for the slash insurance fund (see `insurance.rs`), which exists to
+/// absorb default losses and must not be promised twice.
+fn available_reserve(env: &Env) -> i128 {
+    let balance = token_client(env).balance(&env.current_contract_address());
+    balance.saturating_sub(crate::insurance::get_insurance_fund_balance(env))
+}
+
 // ── Public entry points ───────────────────────────────────────────────────────
 
 /// Issue #1735 / #2167 — Register an insurance policy for an SBT.
@@ -175,7 +184,7 @@ pub fn set_sbt_owner(env: &Env, sbt_id: u64, owner: &Address) {
 /// on registration from the holder into contract reserves.  Total committed
 /// coverage cannot exceed contract reserves, and `holder` must own `sbt_id`.
 ///
-/// Requires admin-threshold approval.
+/// Requires admin-threshold approval and the signature of `holder`.
 ///
 /// # Errors
 /// - [`ContractError::ContractPaused`]
@@ -193,6 +202,8 @@ pub fn register_sbt_insurance(
 ) -> Result<(), ContractError> {
     require_not_paused(env)?;
     require_admin_approval(env, &admin_signers);
+    // The holder pays the premium, so the holder must sign too.
+    holder.require_auth();
 
     if sbt_id == 0 {
         return Err(ContractError::InvalidAmount);
@@ -220,9 +231,7 @@ pub fn register_sbt_insurance(
     // Issue #2167: Track total committed coverage and refuse registrations exceeding reserves
     let current_committed = load_committed_coverage(env);
     let new_committed = current_committed.saturating_add(coverage_amount);
-    let contract_balance = tok.balance(&env.current_contract_address());
-
-    if new_committed > contract_balance {
+    if new_committed > available_reserve(env) {
         return Err(ContractError::InsufficientYieldReserve);
     }
 
@@ -339,6 +348,11 @@ pub fn approve_sbt_insurance_claim(
     let payout_amount = record.pending_claim_amount;
     let now = env.ledger().timestamp();
 
+    // A payout must not dip into the slash insurance fund.
+    if payout_amount > available_reserve(env) {
+        return Err(ContractError::InsufficientYieldReserve);
+    }
+
     // Disburse payout from contract balance
     let tok = token_client(env);
     tok.transfer(
@@ -358,14 +372,17 @@ pub fn approve_sbt_insurance_claim(
         record.payouts.pop_front();
     }
 
+    // `ClaimPaid` is terminal (no further claims or cancellation), so the whole
+    // unpaid remainder stops being committed, not just the amount paid out.
+    let released = record.coverage_amount.saturating_sub(record.total_paid_out);
     record.total_paid_out = record.total_paid_out.saturating_add(payout_amount);
     record.pending_claim_amount = 0;
     record.pending_claim_reason = Bytes::new(env);
     record.status = SbtInsuranceStatus::ClaimPaid;
 
-    // Issue #2167: Release committed coverage for the disbursed payout
+    // Issue #2167: Release the policy's committed coverage
     let current_committed = load_committed_coverage(env);
-    save_committed_coverage(env, current_committed.saturating_sub(payout_amount));
+    save_committed_coverage(env, current_committed.saturating_sub(released));
 
     save_record(env, &record);
 

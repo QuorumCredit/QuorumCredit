@@ -341,38 +341,6 @@ pub enum LoanStatus {
 
 // ── Issue #1074-1077: Multi-Token and Bridge Support ────────────────────────
 
-/// Metadata for a bridged (non-Stellar) token.
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TokenBridgeMetadata {
-    /// Address of the bridge contract managing this token.
-    pub bridge_address: Address,
-    /// Source chain ID where this token originated.
-    pub source_chain_id: u32,
-    /// Source token address on the origin chain (may be a different format).
-    pub source_token_address: String,
-    /// Human-readable name of the bridged token.
-    pub name: String,
-    /// Number of decimal places for this token.
-    pub decimals: u32,
-    /// Whether this bridge is currently active.
-    pub active: bool,
-}
-
-/// Configuration for token swaps during repayment.
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TokenSwapConfig {
-    /// DEX contract address to use for swaps.
-    pub dex_address: Address,
-    /// Slippage tolerance in basis points (e.g. 300 = 3%).
-    pub slippage_tolerance_bps: u32,
-    /// Whether token swaps are enabled.
-    pub enabled: bool,
-    /// Minimum swap amount to avoid dust (in stroops).
-    pub min_swap_amount: i128,
-}
-
 /// Liquidity tier for dynamic yield bonuses.
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -383,34 +351,6 @@ pub struct LiquidityTier {
     pub bonus_bps: i128,
 }
 
-/// Default liquidity tier bonuses (in basis points).
-pub const DEFAULT_LIQUIDITY_TIER_BONUSES: [i128; 4] = [0, 50, 150, 300];
-
-/// Audit event type for vouch history.
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum VouchAuditEventType {
-    Created,
-    Modified,
-    Withdrawn,
-    Slashed,
-    Restored,
-}
-
-/// A single audit event in the vouch history.
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VouchAuditEvent {
-    /// Type of audit event.
-    pub event_type: VouchAuditEventType,
-    /// Timestamp when the event occurred.
-    pub timestamp: u64,
-    /// Amount involved (stake change, slash amount, etc.).
-    pub amount: i128,
-    /// Additional details as free text.
-    pub details: String,
-}
-
 // ── Storage Keys ──────────────────────────────────────────────────────────────
 
 #[contracttype]
@@ -419,7 +359,9 @@ pub enum DataKey {
     ActiveLoan(Address),         // borrower → active loan_id
     LatestLoan(Address),         // borrower → latest loan_id
     Vouches(Address),            // borrower → Vec<VouchRecord>
-    VoucherHistory(Address),     // voucher → Vec<Address> (borrowers backed)
+    VoucherHistory(Address),
+    /// (voucher, borrower) → u64 timestamp of the last rotation of that vouch
+    LastRotationTimestampFor(Address, Address),     // voucher → Vec<Address> (borrowers backed)
     Config,                      // Config struct: all configurable protocol parameters
     Deployer,                    // Address that deployed the contract; guards initialize
     SlashTreasury,               // i128 accumulated slashed funds
@@ -487,6 +429,9 @@ pub enum DataKey {
     SlashThresholdProposalCounter,
     /// Per-borrower timestamp of the last successful slash.
     LastSlashedAt(Address),
+    /// Per-borrower timestamp of the most recent slash proposal initiation.
+    /// Used to enforce the 7-day cooldown between successive slash proposals.
+    LastSlashProposalAt(Address),
     /// Refinance record for a loan: loan_id → RefinanceRecord
     RefinanceRecord(u64),
     /// Borrower repayment confirmation for oracle-gated repayment: loan_id → bool
@@ -536,14 +481,23 @@ pub enum DataKey {
     VoucherStats(Address),
     /// Withdrawal queue: borrower → Vec<QueuedWithdrawal>
     WithdrawalQueue(Address),
+    // #634: Liquidity Mining
+    /// (campaign_id, participant) → u64 timestamp of the last claim
+    LastMiningClaim(u64, Address),
     // #635: Vouch Snapshot for Governance
     VouchSnapshot(u32),
+    // #636: Staking Derivatives
+    StakingDerivative(Address, Address),
     // #637: Fraud Detection
     VoucherFraudScore(Address),
     /// Issue #637: on-demand fraud detection configuration
     FraudScoreConfig,
     /// Repayment dispute raised by a voucher: (borrower, voucher) -> DisputeRecord
     RepaymentDispute(Address, Address),
+    // #667: Oracle address for repayment verification
+    OracleAddress,
+    // #667: External credit score per borrower
+    ExternalCreditScore(Address),
     // #666: Escrowed repayment amount per borrower (held pending oracle verification)
     EscrowAmount(Address),
     /// Monthly slashing transparency report: month_id → SlashingReportRecord.
@@ -589,6 +543,8 @@ pub enum DataKey {
     DeploymentRecordCount,
     /// Issue #744: rollback snapshot of config keyed by version index
     RollbackSnapshot(u32),
+    /// Number of rollback snapshots recorded by `upgrade`
+    RollbackSnapshotCount,
     /// Governance proposal id → GovernanceProposal
     GovernanceProposal(u64),
     /// Governance proposal counter (monotonically increasing)
@@ -644,6 +600,14 @@ pub enum DataKey {
     CascadingDefaultRecord(u64),
     /// Waterfall distribution configuration for a borrower
     WaterfallConfig(Address),
+    // ── Issue #934: Yield Calculation Caching ──────────────────────────────────
+    /// (borrower, voucher) → CachedYieldRecord
+    YieldCache(Address, Address),
+    // ── Cache infrastructure (Issue #724) ──────────────────────────────────────
+    /// LRU index counter for cache eviction
+    LruIndex,
+    /// Oldest loan cache entry ID for LRU eviction
+    LruOldestLoanId,
     // ── Reentrancy Guard ──────────────────────────────────────────────────────
     /// bool: true when a state-mutating operation is in progress
     Locked,
@@ -683,6 +647,16 @@ pub enum DataKey {
     CrossChainProposalSync(u64),
     /// monotonically increasing cross-chain proposal sync counter
     CrossChainSyncCounter,
+    // ── Yield stream (Issue #907) ──────────────────────────────────────────────
+    /// loan_id → YieldStreamState
+    YieldStreamState(u64),
+    /// (loan_id, voucher) → VoucherYieldClaim
+    VoucherYieldClaim(u64, Address),
+    // ── Periodic payments (Issue #908) ────────────────────────────────────────
+    /// loan_id → PeriodicPaymentConfig
+    PeriodicPaymentConfig(Address),
+    /// loan_id → PeriodicPaymentStatus
+    PeriodicPaymentStatus(Address),
     // ── Vouch groups (Issue #909) ──────────────────────────────────────────────
     /// group_id → VouchGroup
     VouchGroup(u64),
@@ -791,6 +765,8 @@ pub enum DataKey {
     // ── Issue #978: Liquidity Farming ─────────────────────────────────────
     /// pool_id → LiquidityFarmPool
     FarmPool(u64),
+    /// Last farm pool ID issued
+    FarmPoolCounter,
     /// (pool_id, lp_provider) → FarmingPosition
     FarmingPosition(u64, Address),
     // ── Liquidity Mining Campaigns (Issue #1257) ─────────────────────────────
@@ -874,21 +850,12 @@ pub enum DataKey {
     /// contract → bool: whether this callback contract is allowed to receive flash loans
     AllowedFlashLoanCallbacks(Address),
 
-    // ── Cross-chain / multi-token bridge ─────────────────────────────────────
-    /// token → i128: bridged balance for that token
-    BridgedTokenBalance(Address),
-    /// token → u32: bridge conversion price in basis points
-    BridgeTokenPrice(Address),
     /// token → TokenBridgeMetadata
     TokenBridgeMetadata(Address),
-    /// Reentrancy guard lock (u32: 0 = unlocked, 1 = locked)
-    ReentrancyGuard,
     /// loan_id → TokenSwapConfig
     LoanTokenSwapConfig(u64),
     /// Address of the configured DEX contract used for token swaps
     DexContractAddress,
-    /// token → u32: liquidity tier for that token
-    TokenLiquidityTier(Address),
     /// Vec<i128>: yield bonus (bps) per liquidity tier
     LiquidityTierYieldBonuses,
 
@@ -1023,6 +990,24 @@ pub enum DataKey {
     RevocationStoreHealthy,     // bool: true when RevocationStore proxy last checked in
     WebhookRegistryHealthy,     // bool: true when WebhookRegistry proxy last checked in
 
+    // ── Issue #1607-1611: Attestor Analytics and Quorum Slice Monitoring ───────
+    /// slice_id → Vec<Address> members of this quorum slice
+    AttestorSliceMembers(u64),
+    /// (attestor_a, attestor_b) → ConcordanceRecord for collusion detection
+    AttestorConcordance(Address, Address),
+    /// (attestor_a, attestor_b, timestamp) → (concordance_score, ledger) collusion alert
+    CollusionAlert(Address, Address, u64),
+    /// Last ledger at which collusion checks were performed
+    LastCollusionCheckLedger,
+    /// attestor → AttestorAvailability tracking record
+    AttestorAvailability(Address),
+    /// (attestor, timestamp) → availability_percentage low-availability alert
+    AvailabilityAlert(Address, u64),
+    /// slice_id → Vec<SlicePerformanceRecord> historical performance data
+    SlicePerformanceHistory(u64),
+    /// attestor → AttestorLocation geographic metadata
+    AttestorLocation(Address),
+
     // ── Issue #1738: SBT Reputation System ───────────────────────────────────
     /// holder → SbtReputationRecord
     SbtReputation(Address),
@@ -1105,6 +1090,49 @@ pub enum DataKey {
     // ── Issue #2140: Config patch queue ──────────────────────────────────────
     /// Vec<ConfigPatch>: ordered queue of pending config patches
     ConfigPatchQueue,
+    // ── Variants restored after e54886f ──
+    PauseMode,                   // PauseMode enum: None, Paused, or Thawing
+    ThawState,                   // ThawState: pause and thaw timestamps
+    /// Issue #1371: protocol-wide total default count, incremented alongside every
+    /// per-borrower `DefaultCount` update. Feeds `circuit_breaker::get_current_default_rate`.
+    TotalDefaultCount,
+    VouchCooldownSecs, // u64 cooldown between vouch calls (default 24 hours)
+    BlacklistReason(Address), // borrower → Bytes reason for blacklisting (Issue #1073)
+    WhitelistEnabled, // bool: true when voucher whitelist is enabled (opt-in)
+    // ── Variants restored for modules whose keys were dropped ──
+    BorrowerProfile(Address),
+    BondInsurance(Address, u64),
+    BondStats(Address),
+    BorrowerLoanIds(Address),
+    CircuitBreakerAcknowledged,
+    CircuitBreakerCooldownSecs,
+    CircuitBreakerHistory,
+    CovenantBreach(u64, u32),
+    CovenantBreachCount(u64),
+    CovenantMonitoringEvent(u64, u64),
+    Custom(Symbol),
+    InsuranceClaimCounter,
+    InsuranceProduct(u64),
+    InsuranceProductCounter,
+    InsuranceProvider(u64),
+    InsuranceProviderCounter,
+    InsuranceQuote(u64),
+    InsuranceQuoteCounter,
+    LoanCovenantConfig(u64),
+    LoanCovenantStatus(u64),
+    RbacMigrationComplete,
+    VouchProtectionBond(Address, u64),
+    AllBorrowers,
+    LastPublishedTransparencyScore(Address),
+    LastTransparencyPublishTime(Address),
+    LegacyAdminMigrationComplete,
+    PreviousSliceTransparencyScore(Address),
+    SliceConfigurable(Address),
+    SliceDistinctDomains(Address),
+    SlicePublic(Address),
+    SliceTransparencyScore(Address),
+    SliceValidatorCount(Address),
+    TransparencyChangeHistory(Address),
 }
 
 /// Issue #867: Shared collateral pool backed by multiple vouchers.
@@ -1136,79 +1164,7 @@ pub struct SlashVoteRecord {
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
-#[contracttype]
-#[derive(Clone)]
-pub struct Config {
-    pub admins: Vec<Address>,
-    pub admin_threshold: u32,
-    pub token: Address,
-    pub allowed_tokens: Vec<Address>, // additional tokens accepted for loans/vouches
-    pub yield_bps: i128,
-    pub slash_bps: i128,
-    pub max_vouchers: u32,
-    pub min_loan_amount: i128,
-    pub loan_duration: u64,
-    pub max_loan_to_stake_ratio: u32,
-    pub grace_period: u64,
-}
-
 // ── Data Types ────────────────────────────────────────────────────────────────
-
-#[contracttype]
-#[derive(Clone)]
-pub struct LoanRecord {
-    pub id: u64,
-    pub borrower: Address,
-    pub co_borrowers: Vec<Address>,
-    pub amount: i128,        // total loan principal in stroops
-    pub amount_repaid: i128, // cumulative repayments received so far (principal + yield)
-    pub total_yield: i128,   // yield owed to vouchers, locked in at disbursement
-    pub repaid: bool,
-    pub defaulted: bool,
-    pub created_at: u64,                  // ledger timestamp
-    pub disbursement_timestamp: u64,      // ledger timestamp
-    pub repayment_timestamp: Option<u64>, // set once the loan is fully repaid
-    pub deadline: u64,                    // repayment deadline (ledger timestamp)
-    pub loan_purpose: soroban_sdk::String, // borrower-supplied purpose string
-    pub token_address: Address,           // token used for this loan
-}
-
-#[contracttype]
-#[derive(Clone)]
-pub struct VouchRecord {
-    pub voucher: Address,
-    pub stake: i128,          // in stroops
-    pub vouch_timestamp: u64, // ledger timestamp when vouch was created; immutable after set
-    pub token: Address,       // token this stake is denominated in
-}
-
-#[contracttype]
-#[derive(Clone)]
-pub struct LoanPoolRecord {
-    pub pool_id: u64,
-    pub borrowers: Vec<Address>,
-    pub amounts: Vec<i128>,
-    pub created_at: u64,
-    pub total_disbursed: i128,
-}
-
-#[contracttype]
-#[derive(Clone)]
-pub struct TimelockProposal {
-    pub id: u64,
-    pub action: TimelockAction,
-    pub proposer: Address,
-    pub eta: u64,
-    pub executed: bool,
-    pub cancelled: bool,
-}
-
-#[contracttype]
-#[derive(Clone)]
-pub enum TimelockAction {
-    Slash(Address),
-    SetConfig(Config),
-}
 
 // ── Insurance Marketplace ─────────────────────────────────────────────────────
 
@@ -1364,6 +1320,8 @@ pub enum GovernanceAction {
     RotateAdmin(Address, Address),
     /// Set reputation NFT contract
     SetReputationNft(Address),
+    /// Set or clear the repayment oracle address
+    SetOracleAddress(Option<Address>),
     /// Set whitelist enabled
     SetWhitelistEnabled(bool),
     /// Blacklist a borrower
@@ -1911,6 +1869,10 @@ pub struct Config {
     /// Issue #1071: Maximum insurance payout as a percentage of total slashed amount
     /// (in basis points, e.g. 2500 = 25%).
     pub insurance_max_payout_bps: u32,
+    /// Largest single admin contribution to the insurance fund (0 = no cap).
+    pub insurance_fund_max_contrib: i128,
+    /// Emit `low_bal` when the fund drops below this balance (0 = disabled).
+    pub insurance_fund_low_bal_thresh: i128,
     /// Issue #10: Maximum number of consecutive refinances allowed in a single loan
     /// chain before the chain must be closed.  0 means no limit.
     /// Default: `DEFAULT_MAX_REFINANCES_PER_LOAN_CHAIN` (3).
@@ -2272,7 +2234,7 @@ pub struct GuarantorStats {
 /// Issue #1175: Vouch slashing protection bond.
 /// Bonds limit the maximum loss a voucher can suffer if a borrower defaults.
 #[contracttype]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct VouchProtectionBond {
     /// Voucher address
     pub voucher: Address,
@@ -2313,7 +2275,7 @@ pub enum BondStatus {
 /// Issue #1175: Optional bond insurance.
 /// Provides additional coverage for the bond with a 3% premium surcharge.
 #[contracttype]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct BondInsuranceRecord {
     /// Voucher address
     pub voucher: Address,
@@ -2895,6 +2857,32 @@ pub struct ErrorResponse {
     pub details: Option<soroban_sdk::String>,
     /// Timestamp when the error occurred.
     pub timestamp: u64,
+}
+
+// ── Issue #868: Gradual Unstaking ────────────────────────────────────────────
+
+/// Default number of equal instalments for gradual unstaking (4 tranches).
+pub const DEFAULT_GRADUAL_UNSTAKE_INSTALMENTS: u32 = 4;
+/// Default interval between instalments, in seconds (7 days).
+pub const DEFAULT_GRADUAL_UNSTAKE_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Progressive vouch-revocation schedule: stake released in equal instalments.
+#[contracttype]
+#[derive(Clone)]
+pub struct GradualUnstakeSchedule {
+    pub voucher: Address,
+    pub borrower: Address,
+    pub token: Address,
+    /// Total stake to release across all instalments, in stroops.
+    pub total_amount: i128,
+    /// Amount per instalment, in stroops.
+    pub instalment_amount: i128,
+    pub instalments_paid: u32,
+    pub total_instalments: u32,
+    pub interval_secs: u64,
+    pub created_at: u64,
+    /// Ledger timestamp when the next instalment becomes claimable.
+    pub next_release_at: u64,
 }
 
 // ── Issue #884: Prepayment Bonus ────────────────────────────────────────────
@@ -3868,3 +3856,426 @@ pub struct TokenSwapConfig {
 
 /// Default yield bonus (basis points) per liquidity tier (0 = highest liquidity, 3 = lowest).
 pub const DEFAULT_LIQUIDITY_TIER_BONUSES: [i128; 4] = [0, 50, 100, 200];
+
+
+// ── Definitions restored from e54886f^ ───────────────────────────────────────
+
+/// Default minimum vouch age before loan eligibility, in seconds (24 hours).
+pub const DEFAULT_MIN_VOUCH_AGE_SECS: u64 = 24 * 60 * 60;
+
+/// Default payment grace period after a suspension, in seconds (3 days).
+pub const PAYMENT_GRACE_PERIOD: u64 = 3 * 24 * 60 * 60;
+
+/// Default maximum loan-to-collateral ratio (50_000 = 50% — loan ≤ 0.5× total stake).
+pub const DEFAULT_MAX_LOAN_TO_COLLATERAL_RATIO: u32 = 50_000;
+
+/// Default maximum number of vouchers that may back a single borrower.
+pub const DEFAULT_MAX_VOUCHERS_PER_BORROWER: u32 = 50;
+
+/// Default timelock delay for config changes, in seconds (7 days).
+pub const CONFIG_TIMELOCK_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+/// Issue #1146: maximum number of pending entries a single borrower's
+/// withdrawal queue may hold. Requests beyond this cap are rejected
+/// (`ContractError::WithdrawalQueueFull`) instead of growing the queue's
+/// persistent-storage Vec without bound.
+pub const MAX_WITHDRAWAL_QUEUE_SIZE: u32 = 200;
+
+/// Issue #1146: target size of the "hot" per-(borrower, voucher, token)
+/// vouch-history window kept after an archival cutover.
+pub const MAX_HOT_VOUCH_HISTORY_ENTRIES: u32 = 20;
+
+/// Issue #1146: once the hot vouch-history window reaches this length, the
+/// oldest entries are cut over into a single `ArchivedVouchHistory` batch,
+/// bringing the hot window back down to `MAX_HOT_VOUCH_HISTORY_ENTRIES`.
+pub const VOUCH_HISTORY_ARCHIVE_TRIGGER_ENTRIES: u32 = 30;
+
+/// Issue #1179: target size of the "hot" per-(borrower, voucher, token)
+/// vouch audit-trail window kept after an archival cutover. Mirrors the
+/// `MAX_HOT_VOUCH_HISTORY_ENTRIES` bounding strategy used for `VouchHistory`.
+pub const MAX_HOT_VOUCH_AUDIT_TRAIL_ENTRIES: u32 = 20;
+
+/// Issue #1179: once the hot vouch audit-trail window reaches this length,
+/// the oldest entries are cut over into a single `ArchivedVouchAuditTrail`
+/// batch, bringing the hot window back down to `MAX_HOT_VOUCH_AUDIT_TRAIL_ENTRIES`.
+pub const VOUCH_AUDIT_TRAIL_ARCHIVE_TRIGGER_ENTRIES: u32 = 30;
+
+/// Issue #1146: maximum number of items returned by a single page of any
+/// `*_page` read function, regardless of the caller-requested `limit`.
+pub const MAX_PAGE_SIZE: u32 = 50;
+
+/// extend_ttl threshold for loan/vouch/queue entries (~30 days in ledgers).
+/// If the current TTL is already above this we skip the extend to save CPU.
+pub const PERSISTENT_TTL_THRESHOLD_LEDGERS: u32 = 30 * 17_280; // 518_400
+
+/// Target TTL for loan/vouch/queue entries after extension (~1 year in ledgers).
+pub const PERSISTENT_TTL_TARGET_LEDGERS: u32 = 365 * 17_280; // 6_307_200
+
+/// Target TTL for the instance storage (config/admins/paused/etc.) (~1 year).
+pub const INSTANCE_TTL_TARGET_LEDGERS: u32 = 365 * 17_280; // 6_307_200
+
+/// Threshold for instance TTL bumps (~30 days).
+pub const INSTANCE_TTL_THRESHOLD_LEDGERS: u32 = 30 * 17_280; // 518_400
+
+/// Default governance voting period for slash-threshold proposals, in seconds (7 days).
+pub const DEFAULT_VOTING_PERIOD_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LoanStatusEx {
+    None,
+    Active,
+    Suspended,
+    Repaid,
+    PartialDefault,
+    Defaulted,
+    ForgivenDefault,
+}
+
+/// Interest rate type for a loan.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RateType {
+    /// Fixed rate locked at disbursement (yield_bps from Config).
+    Fixed,
+    /// Variable rate tied to an external index; recalculated on each repayment.
+    Variable,
+}
+
+/// Contract pause state for the Normal → Paused → Thawing → Normal state machine.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PauseMode {
+    /// Contract is operating normally.
+    None,
+    /// Contract is fully paused — all writes are blocked.
+    Paused,
+    /// Contract is thawing — only reads and withdrawals are allowed.
+    /// Automatically transitions to `None` after `thaw_duration` seconds.
+    Thawing,
+}
+
+/// Timestamps recorded when the contract enters or exits a thaw period.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ThawState {
+    /// Ledger timestamp when `pause()` was called.
+    pub pause_timestamp: u64,
+    /// Duration of the thaw window in seconds (default 24 h = 86_400).
+    pub thaw_duration: u64,
+    /// Ledger timestamp when `begin_thaw()` was called.
+    pub thaw_start_timestamp: u64,
+}
+
+/// Duration of the thaw period in seconds (24 hours).
+pub const THAW_DURATION_SECS: u64 = 24 * 60 * 60;
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProposalStatus {
+    /// Proposal is under active voting.
+    Active,
+    /// Proposal has passed and is executable.
+    Passed,
+    /// Proposal has been rejected.
+    Rejected,
+    /// Proposal voting period has expired.
+    Expired,
+    /// Proposal has been executed.
+    Executed,
+}
+
+/// Estimated cost (in stroops) for an attacker to Sybil-attack a borrower's
+/// voucher configuration and achieve the same credit-score / governance weight.
+///
+/// Returned by `estimate_sybil_attack_cost` in `vouch.rs`.
+#[contracttype]
+#[derive(Clone)]
+pub struct SybilAttackCostEstimate {
+    /// Minimum aggregate stake (in stroops) an attacker must commit to match
+    /// the total reputation-weighted stake of the real voucher set.
+    pub min_stake_stroops: i128,
+    /// Minimum time (in seconds) the attacker must hold that stake before the
+    /// vouches become age-eligible for reputation credit.
+    pub min_lock_secs: u64,
+    /// Number of vouches in the legitimate set (for reference).
+    pub voucher_count: u32,
+    /// Total reputation-weighted stake of the current legitimate set.
+    pub total_weighted_stake: i128,
+    /// Ledger timestamp when this estimate was computed.
+    pub computed_at: u64,
+}
+
+/// Campaign type governing how rewards are distributed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MiningCampaignType {
+    /// Rewards proportional to each participant's stake contribution.
+    ProportionalStake,
+    /// Flat reward per unique participating voucher (equal-split).
+    FlatPerVoucher,
+    /// Rewards proportional to voucher reputation score.
+    ReputationWeighted,
+}
+
+/// Lifecycle state of a liquidity mining campaign.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MiningCampaignStatus {
+    /// Accepting participants; rewards not yet claimable.
+    Active,
+    /// Campaign ended; rewards are claimable.
+    Ended,
+    /// Campaign was cancelled before ending; no rewards disbursed.
+    Cancelled,
+}
+
+/// Issue #1257: A liquidity mining campaign record stored on-chain.
+///
+/// Campaigns bootstrap liquidity by distributing rewards from `incentive_pool`
+/// to vouchers who participate during `[start_timestamp, end_timestamp)`.
+/// The reward each participant earns depends on the `campaign_type`.
+#[contracttype]
+#[derive(Clone)]
+pub struct MiningCampaign {
+    /// Unique campaign identifier (1-indexed monotonic counter).
+    pub campaign_id: u64,
+    /// Creator/sponsor of the campaign (must be an admin).
+    pub creator: Address,
+    /// Token used for both participation tracking and reward payout.
+    pub token: Address,
+    /// Total reward tokens deposited into the campaign pool, in stroops.
+    pub incentive_pool: i128,
+    /// Reward tokens already distributed so far, in stroops.
+    pub distributed: i128,
+    /// Campaign start ledger timestamp (inclusive).
+    pub start_timestamp: u64,
+    /// Campaign end ledger timestamp (exclusive).
+    pub end_timestamp: u64,
+    /// Distribution algorithm.
+    pub campaign_type: MiningCampaignType,
+    /// Lifecycle status.
+    pub status: MiningCampaignStatus,
+    /// Total accumulated participation weight (stake-seconds or voucher count).
+    pub total_participation: i128,
+    /// Number of unique participants who have recorded participation.
+    pub participant_count: u64,
+}
+
+/// Lifecycle state of a staking pool.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StakingPoolStatus {
+    /// Pool is open and accepting stakes.
+    Active,
+    /// Pool is processing withdrawals; no new stakes accepted.
+    Draining,
+    /// Pool is closed; all stakes have been returned.
+    Closed,
+}
+
+/// Issue #1238: A yield-bearing staking pool that lets capital holders earn
+/// returns sourced from the protocol's lending operations.
+///
+/// Stakers deposit tokens and receive a proportional share of yield accrued
+/// from the lending yield reserve over time.  Withdrawals are queued to
+/// prevent bank-run dynamics; the queue is drained when yield is collected.
+#[contracttype]
+#[derive(Clone)]
+pub struct StakingPool {
+    /// Unique pool identifier (1-indexed monotonic counter).
+    pub pool_id: u64,
+    /// Token staked in this pool (must be the protocol token or an allowed token).
+    pub token: Address,
+    /// Total tokens currently deposited by all stakers, in stroops.
+    pub total_staked: i128,
+    /// Accumulated yield per stroop (scaled by 1e12 for precision).
+    /// Updated each time yield is distributed from the lending reserve.
+    pub yield_per_token_scaled: i128,
+    /// Annual Percentage Yield in basis points, computed lazily on each distribution.
+    pub current_apy_bps: u32,
+    /// Total yield distributed to stakers since pool creation, in stroops.
+    pub total_yield_distributed: i128,
+    /// Timestamp of the last yield distribution event.
+    pub last_yield_timestamp: u64,
+    /// Pool lifecycle status.
+    pub status: StakingPoolStatus,
+    /// Timestamp when the pool was created.
+    pub created_at: u64,
+}
+
+/// Issue #1238: Per-staker position in a staking pool.
+/// Stored under `DataKey::StakingPoolStake(pool_id, staker)`.
+#[contracttype]
+#[derive(Clone)]
+pub struct StakerPosition {
+    /// Staker address.
+    pub staker: Address,
+    /// Amount currently staked, in stroops.
+    pub amount: i128,
+    /// Snapshot of `yield_per_token_scaled` at time of last claim/stake.
+    /// Used to compute pending rewards: (current - snapshot) * amount / 1e12.
+    pub yield_snapshot_scaled: i128,
+    /// Accumulated rewards not yet withdrawn, in stroops.
+    pub pending_rewards: i128,
+    /// Timestamp of the staker's last action (stake/unstake/claim).
+    pub last_action_timestamp: u64,
+    /// Whether there is a pending unstake in the withdrawal queue.
+    pub pending_unstake: bool,
+    /// Amount queued for unstaking (0 when `pending_unstake` is false).
+    pub queued_unstake_amount: i128,
+}
+
+/// Issue #1247: Referral leaderboard entry for a single referrer.
+#[contracttype]
+#[derive(Clone)]
+pub struct ReferralStats {
+    /// The referrer's address.
+    pub referrer: Address,
+    /// Number of referred borrowers who have completed at least one loan.
+    pub conversion_count: u64,
+    /// Total referral rewards earned (in stroops).
+    pub total_rewards_earned: i128,
+    /// Timestamp of the most recent referral conversion.
+    pub last_conversion_at: u64,
+}
+
+/// Slash escrow record holding slashed funds in 7-day escrow pending appeal.
+#[contracttype]
+#[derive(Clone)]
+pub struct SlashEscrow {
+    pub borrower: Address,
+    pub loan_id: u64,
+    /// Slashed amount held in escrow (50% of total stake).
+    pub escrow_amount: i128,
+    /// Timestamp when escrow period expires (created_at + 7 days).
+    pub release_timestamp: u64,
+    /// Status: Pending, Approved, or Rejected.
+    pub status: AppealStatus,
+}
+
+/// Status of a slash appeal.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AppealStatus {
+    /// Appeal in progress.
+    Pending,
+    /// Appeal approved; slash is overturned and funds returned to vouchers.
+    Approved,
+    /// Appeal rejected; funds are burned after escrow period.
+    Rejected,
+}
+
+/// Record of a slash appeal voted on by vouchers (Issue #841: escrow-based).
+#[contracttype]
+#[derive(Clone)]
+pub struct SlashEscrowAppealRecord {
+    pub borrower: Address,
+    pub loan_id: u64,
+    /// Total stake that voted to approve the appeal (overturn slash).
+    pub approve_stake: i128,
+    /// Total stake that voted to reject the appeal (keep slash).
+    pub reject_stake: i128,
+    /// Addresses that have already voted on this appeal.
+    pub voters: Vec<Address>,
+    /// Timestamp when appeal was created.
+    pub appeal_timestamp: u64,
+}
+
+#[contracttype]
+#[derive(Clone)]
+pub struct DisputeRecord {
+    pub borrower: Address,
+    pub voucher: Address,
+    pub evidence_hash: soroban_sdk::BytesN<32>,
+    pub disputed_at: u64,
+    pub resolved: Option<bool>,
+}
+
+/// Governance proposal to change the protocol slash threshold (`Config.slash_bps`).
+#[contracttype]
+#[derive(Clone)]
+pub struct SlashThresholdProposal {
+    pub id: u64,
+    pub proposer: Address,
+    pub proposed_threshold: i128,
+    pub proposed_at: u64,
+    pub approve_votes: u32,
+    pub reject_votes: u32,
+    pub voters: Vec<Address>,
+    pub finalized: bool,
+}
+
+/// Config field targeted by an admin config-update proposal.
+#[contracttype]
+#[derive(Clone)]
+pub enum ConfigUpdateKey {
+    AdminThreshold,
+}
+
+/// Multi-sig admin proposal to update a config field.
+#[contracttype]
+#[derive(Clone)]
+pub struct ConfigUpdateProposal {
+    pub id: u64,
+    pub proposer: Address,
+    pub key: ConfigUpdateKey,
+    pub new_value: u32,
+    pub approvals: Vec<Address>,
+    pub executed: bool,
+}
+
+/// Issue #893: Admin operation types for multi-tier approval thresholds.
+/// Different operations can require different numbers of admin approvals based on criticality.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdminOperationType {
+    /// Low-risk operations (e.g., setting parameters like min_stake)
+    Standard,
+    /// Medium-risk operations (e.g., adding/removing tokens, admin changes)
+    HighRisk,
+    /// Critical operations (e.g., contract upgrade, pause, emergency actions)
+    Critical,
+}
+
+/// Issue #893: Multi-tier admin approval thresholds for different operation types.
+/// Allows different admin operations to require different numbers of approvals.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MultiTierAdminThresholds {
+    /// Approvals required for standard operations (default: same as admin_threshold)
+    pub standard_threshold: u32,
+    /// Approvals required for high-risk operations (default: 2x standard)
+    pub high_risk_threshold: u32,
+    /// Approvals required for critical operations (default: all admins)
+    pub critical_threshold: u32,
+}
+
+impl From<LoanStatus> for LoanStatusEx {
+    fn from(status: LoanStatus) -> Self {
+        match status {
+            LoanStatus::None => LoanStatusEx::None,
+            LoanStatus::Active => LoanStatusEx::Active,
+            LoanStatus::Repaid => LoanStatusEx::Repaid,
+            LoanStatus::Defaulted => LoanStatusEx::Defaulted,
+        }
+    }
+}
+
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct BorrowerProfile {
+    pub bio: String,
+    pub sector: Option<String>,
+    pub region: Option<String>,
+    pub updated_at: u64,
+}
+
+/// Issue #2239: one entry of the on-chain upgrade history, written by `upgrade`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractVersionRecord {
+    pub version: u32,
+    pub wasm_hash: BytesN<32>,
+    pub timestamp: u64,
+}
