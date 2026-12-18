@@ -297,8 +297,11 @@ export function handleHttpRequest(
     }
 
     if (req.method === "GET") {
+      // Issue #2291: reads are paged. Default 100 rows, at most 500 per page.
+      const limit = parseBoundedInt(url.searchParams.get("limit"), 1, 500, 100);
+      const offset = parseBoundedInt(url.searchParams.get("offset"), 0, Number.MAX_SAFE_INTEGER, 0);
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(expenseStore.listExpenses(loanId)));
+      res.end(JSON.stringify(expenseStore.listExpenses(loanId, { limit, offset })));
       return;
     }
   }
