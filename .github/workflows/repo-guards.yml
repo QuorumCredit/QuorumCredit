@@ -29,3 +29,6 @@ jobs:
 
       - name: Require a timeout on every curl call in scripts/ (#2312)
         run: python3 scripts/lint_curl_timeouts.py
+
+      - name: Audit gate fails closed on malformed allowlist (#2313)
+        run: bash scripts/test_audit_gate.sh
