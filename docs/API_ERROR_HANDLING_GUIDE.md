@@ -411,8 +411,6 @@ When contacting support, include:
 ## Additional Resources
 
 - [API Reference](./openapi.yaml)
-- [Batch Verification Guide](./batch-verification.md)
-- [Audit Report Guide](./audit-reports.md)
 - [Webhook Documentation](./webhook-signature-verification-guide.md)
 
 ---

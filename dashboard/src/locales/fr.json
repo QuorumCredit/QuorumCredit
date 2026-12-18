@@ -71,6 +71,9 @@
     "kpiDefaultRate": "Taux de défaut",
     "kpiTotalBorrowers": "Total emprunteurs",
     "kpiTotalVouchers": "Total cautions",
-    "kpiAvgLoanSize": "Taille moy. des prêts"
+    "kpiAvgLoanSize": "Taille moy. des prêts",
+    "loadingTitle": "Chargement des analyses…",
+    "errorTitle": "Échec du chargement des analyses",
+    "retryButton": "Réessayer"
   }
 }

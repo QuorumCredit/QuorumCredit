@@ -16,6 +16,9 @@
 
 set -euo pipefail
 
+# shellcheck source=lib/curl-opts.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/curl-opts.sh"
+
 BASE_URL="http://localhost:4000"
 LOAN_ID="partition-test-$$"
 
@@ -37,7 +40,7 @@ echo ""
 # ── Step 1: Baseline partition status ─────────────────────────────────────────
 
 echo "Step 1 — Baseline partition status:"
-STATUS=$(curl -sf "$BASE_URL/status/partition")
+STATUS=$(curl "${CURL_OPTS[@]}" -sf "$BASE_URL/status/partition")
 echo "$STATUS" | jq .
 BASELINE_PARTITIONED=$(echo "$STATUS" | jq -r '.partitioned')
 
@@ -45,7 +48,7 @@ BASELINE_PARTITIONED=$(echo "$STATUS" | jq -r '.partitioned')
 
 echo ""
 echo "Step 2 — Recording a test expense (applied immediately unless partitioned):"
-WRITE_RESPONSE=$(curl -sf -X POST "$BASE_URL/loans/$LOAN_ID/expenses" \
+WRITE_RESPONSE=$(curl "${CURL_OPTS[@]}" -sf -X POST "$BASE_URL/loans/$LOAN_ID/expenses" \
     -H "content-type: application/json" \
     -d '{"category":"business","amount":1,"description":"partition drill"}')
 echo "$WRITE_RESPONSE" | jq .
@@ -65,9 +68,9 @@ echo "  [OK] write handling matches reported partition state (queued=$QUEUED)"
 
 echo ""
 echo "Step 3 — Reads must succeed regardless of partition state:"
-curl -sf "$BASE_URL/loans/$LOAN_ID/expenses" | jq . >/dev/null \
+curl "${CURL_OPTS[@]}" -sf "$BASE_URL/loans/$LOAN_ID/expenses" | jq . >/dev/null \
     && echo "  [OK] GET /loans/:id/expenses succeeded"
-curl -sf "$BASE_URL/health" | jq . >/dev/null \
+curl "${CURL_OPTS[@]}" -sf "$BASE_URL/health" | jq . >/dev/null \
     && echo "  [OK] GET /health succeeded"
 
 # ── Step 4: If currently partitioned, poll for recovery and confirm the queue drains ──
@@ -77,7 +80,7 @@ if [ "$BASELINE_PARTITIONED" = "true" ]; then
     echo "Step 4 — Instance is partitioned; polling for recovery (up to 60s)..."
     for _ in $(seq 1 12); do
         sleep 5
-        STATUS=$(curl -sf "$BASE_URL/status/partition")
+        STATUS=$(curl "${CURL_OPTS[@]}" -sf "$BASE_URL/status/partition")
         STILL_PARTITIONED=$(echo "$STATUS" | jq -r '.partitioned')
         QUEUE_DEPTH=$(echo "$STATUS" | jq -r '.queueDepth')
         echo "  partitioned=$STILL_PARTITIONED queueDepth=$QUEUE_DEPTH"

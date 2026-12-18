@@ -415,15 +415,28 @@ pub fn has_duplicate_signer(signers: &Vec<Address>) -> bool {
     false
 }
 
-pub fn require_admin_approval(env: &Env, admin_signers: &Vec<Address>) {
+/// Shared validation for admin-gated operations (issue #2327).
+///
+/// Both `require_admin_approval` and `require_admin_approval_for_operation` route
+/// through this function so they cannot drift apart. It rejects repeated signers,
+/// requires at least `required_threshold` signers, and for every signer checks
+/// that the address is a registered admin, has not been emergency-revoked, and
+/// has authorized the call.
+fn validate_admin_signers(
+    env: &Env,
+    admin_signers: &Vec<Address>,
+    required_threshold: u32,
+    threshold_message: &str,
+) {
     let cfg = config(env);
     assert!(
         !has_duplicate_signer(admin_signers),
         "duplicate admin signer"
     );
     assert!(
-        admin_signers.len() >= cfg.admin_threshold,
-        "insufficient admin approvals"
+        admin_signers.len() >= required_threshold,
+        "{}",
+        threshold_message
     );
     for signer in admin_signers.iter() {
         assert!(
@@ -441,6 +454,16 @@ pub fn require_admin_approval(env: &Env, admin_signers: &Vec<Address>) {
     }
 }
 
+pub fn require_admin_approval(env: &Env, admin_signers: &Vec<Address>) {
+    let cfg = config(env);
+    validate_admin_signers(
+        env,
+        admin_signers,
+        cfg.admin_threshold,
+        "insufficient admin approvals",
+    );
+}
+
 /// Issue #893: Require admin approval for a specific operation type with multi-tier thresholds.
 /// Different operation types can require different numbers of approvals based on criticality.
 pub fn require_admin_approval_for_operation(
@@ -448,10 +471,8 @@ pub fn require_admin_approval_for_operation(
     admin_signers: &Vec<Address>,
     operation_type: crate::types::AdminOperationType,
 ) {
-    
-    
     let cfg = config(env);
-    
+
     // Determine the required threshold based on operation type
     let required_threshold = if let Some(multi_tier) = env.storage().instance().get::<crate::types::DataKey, crate::types::MultiTierAdminThresholds>(&crate::types::DataKey::MultiTierAdminThresholds) {
         multi_tier.get_threshold(operation_type)
@@ -460,18 +481,12 @@ pub fn require_admin_approval_for_operation(
         cfg.admin_threshold
     };
 
-    assert!(
-        admin_signers.len() >= required_threshold,
-        "insufficient admin approvals for this operation type"
+    validate_admin_signers(
+        env,
+        admin_signers,
+        required_threshold,
+        "insufficient admin approvals for this operation type",
     );
-
-    for signer in admin_signers.iter() {
-        assert!(
-            cfg.admins.iter().any(|a| a == signer),
-            "signer is not a registered admin"
-        );
-        signer.require_auth();
-    }
 }
 
 pub fn is_admin(env: &Env, addr: &Address) -> bool {
@@ -1155,5 +1170,101 @@ mod missing_record_tests {
         assert_eq!(page.len(), 2);
         assert_eq!(page.get(0), Some(20));
         assert!(cursor.is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod admin_approval_validation_tests {
+    //! Issue #2327: the operation-scoped approval helper must apply the same
+    //! duplicate-signer and revocation checks as `require_admin_approval`.
+    use super::*;
+    use crate::types::AdminOperationType;
+    use crate::{QuorumCreditContract, QuorumCreditContractClient};
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::{vec, Address, Env};
+
+    /// Deploys the contract with two admins and a 2-of-2 threshold.
+    fn setup(env: &Env) -> (Address, Address, Address) {
+        env.mock_all_auths();
+        let deployer = Address::generate(env);
+        let admin_a = Address::generate(env);
+        let admin_b = Address::generate(env);
+        let token = env
+            .register_stellar_asset_contract_v2(admin_a.clone())
+            .address();
+        let contract_id = env.register_contract(None, QuorumCreditContract);
+        let client = QuorumCreditContractClient::new(env, &contract_id);
+        client.initialize(
+            &deployer,
+            &vec![env, admin_a.clone(), admin_b.clone()],
+            &2u32,
+            &token,
+        );
+        (contract_id, admin_a, admin_b)
+    }
+
+    fn revoke(env: &Env, contract_id: &Address, admin: &Address) {
+        env.as_contract(contract_id, || {
+            env.storage()
+                .persistent()
+                .set(&DataKey::RevokedAdmin(admin.clone()), &true);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate admin signer")]
+    fn operation_helper_rejects_duplicate_signer() {
+        let env = Env::default();
+        let (contract_id, admin_a, _admin_b) = setup(&env);
+        let signers = vec![&env, admin_a.clone(), admin_a.clone()];
+        env.as_contract(&contract_id, || {
+            require_admin_approval_for_operation(&env, &signers, AdminOperationType::Standard);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "signer has been emergency-revoked")]
+    fn operation_helper_rejects_revoked_signer() {
+        let env = Env::default();
+        let (contract_id, admin_a, admin_b) = setup(&env);
+        revoke(&env, &contract_id, &admin_b);
+        let signers = vec![&env, admin_a.clone(), admin_b.clone()];
+        env.as_contract(&contract_id, || {
+            require_admin_approval_for_operation(&env, &signers, AdminOperationType::Standard);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate admin signer")]
+    fn single_approval_rejects_duplicate_signer() {
+        let env = Env::default();
+        let (contract_id, admin_a, _admin_b) = setup(&env);
+        let signers = vec![&env, admin_a.clone(), admin_a.clone()];
+        env.as_contract(&contract_id, || {
+            require_admin_approval(&env, &signers);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "signer has been emergency-revoked")]
+    fn single_approval_rejects_revoked_signer() {
+        let env = Env::default();
+        let (contract_id, admin_a, admin_b) = setup(&env);
+        revoke(&env, &contract_id, &admin_a);
+        let signers = vec![&env, admin_a.clone(), admin_b.clone()];
+        env.as_contract(&contract_id, || {
+            require_admin_approval(&env, &signers);
+        });
+    }
+
+    #[test]
+    fn operation_helper_accepts_distinct_unrevoked_signers() {
+        let env = Env::default();
+        let (contract_id, admin_a, admin_b) = setup(&env);
+        let signers = vec![&env, admin_a.clone(), admin_b.clone()];
+        env.as_contract(&contract_id, || {
+            require_admin_approval_for_operation(&env, &signers, AdminOperationType::Standard);
+        });
     }
 }

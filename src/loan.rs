@@ -862,7 +862,7 @@ pub fn release_slash_escrow(
         .storage()
         .persistent()
         .get(&DataKey::SlashEscrow(borrower.clone()))
-        .ok_or(ContractError::NoActiveLoan)?;
+        .ok_or(ContractError::NoEscrowFound)?;
     if env.ledger().timestamp() < release_ts {
         return Err(ContractError::TimelockNotReady);
     }
@@ -2424,5 +2424,54 @@ mod repayment_arithmetic_tests {
     fn final_obligation_checks_accrued_interest_boundary() {
         assert_eq!(repayment_total(i128::MAX - 2, 1, 1), Ok(i128::MAX));
         assert_eq!(repayment_total(i128::MAX - 2, 1, 2), Err(ContractError::ArithmeticError));
+    }
+
+    #[test]
+    fn release_slash_escrow_returns_no_escrow_found_when_missing() {
+        use super::release_slash_escrow;
+        use crate::types::DataKey;
+        use soroban_sdk::testutils::Address as _;
+        use soroban_sdk::{Address, Env, Vec};
+
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let mut admins = Vec::new(&env);
+        admins.push_back(admin);
+
+        // Ensure no escrow record exists for the borrower.
+        env.storage()
+            .persistent()
+            .remove(&DataKey::SlashEscrow(borrower.clone()));
+
+        let result = release_slash_escrow(env.clone(), admins, borrower);
+        assert_eq!(result, Err(ContractError::NoEscrowFound));
+    }
+
+    #[test]
+    fn request_loan_returns_active_loan_exists_for_second_loan() {
+        use super::request_loan;
+        use crate::types::DataKey;
+        use soroban_sdk::testutils::Address as _;
+        use soroban_sdk::{Address, Env, String};
+
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+        let token = Address::generate(&env);
+
+        // Simulate an already-active loan for this borrower.
+        env.storage()
+            .persistent()
+            .set(&DataKey::ActiveLoan(borrower.clone()), &1u64);
+
+        let result = request_loan(
+            env.clone(),
+            borrower,
+            1_000,
+            100,
+            String::from_str(&env, "test"),
+            token,
+        );
+        assert_eq!(result, Err(ContractError::ActiveLoanExists));
     }
 }

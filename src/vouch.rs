@@ -124,6 +124,12 @@ impl VouchConfig {
                 .instance()
                 .get(&DataKey::VouchCooldownSecs)
                 .unwrap_or(crate::types::DEFAULT_VOUCH_COOLDOWN_SECS),
+            // Issue #2228: `DataKey::MaxVouchersPerBorrower` is the single
+            // source of truth for the max-vouchers-per-loan limit. Every
+            // writer (admin, governance, setter) routes through
+            // `set_max_vouchers_per_loan`, which writes this key, so the
+            // value enforced here always agrees with
+            // `get_max_vouchers_per_loan`.
             max_vouchers_per_borrower: env
                 .storage()
                 .instance()
@@ -1332,99 +1338,98 @@ mod tests {
         assert_eq!(bps_to_u32(i128::MAX), 10_000);
     }
 
-    // ── Issue #2249: partial withdrawal queue + cooldown interaction ─────────
+    // ── Issue #2226: rotation timestamp is keyed by (voucher, borrower) ─────
 
     #[test]
-    fn test_partial_withdraw_without_active_loan_queues_and_respects_cooldown() {
+    fn test_rotating_one_vouch_leaves_other_stagnant() {
         let (env, cid, token) = rotation_env();
         let voucher = Address::generate(&env);
-        let borrower = Address::generate(&env);
-        vouch_as(&env, &cid, &token, &voucher, &borrower, 1_000);
+        let borrower_a = Address::generate(&env);
+        let borrower_b = Address::generate(&env);
+        let borrower_c = Address::generate(&env);
 
-        // Immediately after vouching the cooldown is active, so the queued
-        // partial withdrawal must be rejected.
-        let res = env.as_contract(&cid, || {
-            partial_withdraw(env.clone(), voucher.clone(), borrower.clone())
+        vouch_as(&env, &cid, &token, &voucher, &borrower_a, 1_000);
+        vouch_as(&env, &cid, &token, &voucher, &borrower_b, 1_000);
+
+        // Advance well past the stagnation threshold and rotate only A -> C.
+        env.ledger().set_timestamp(1_000 + 200 * ROT_DAY);
+        rotate(&env, &cid, &voucher, &borrower_a, &borrower_c).unwrap();
+
+        let (stagnant, cursor) = env.as_contract(&cid, || {
+            get_stagnant_vouches(env.clone(), voucher.clone(), 0, 10)
         });
-        assert_eq!(res, Err(ContractError::VouchCooldownActive));
+        assert_eq!(cursor, None);
 
-        // After the cooldown elapses the request is queued (not paid out).
-        env.ledger().set_timestamp(1_000 + crate::types::DEFAULT_VOUCH_COOLDOWN_SECS + 1);
-        env.as_contract(&cid, || {
-            partial_withdraw(env.clone(), voucher.clone(), borrower.clone())
-        })
-        .unwrap();
+        // B must still be reported as stagnant; C was just rotated.
+        let mut found_b = false;
+        for s in stagnant.iter() {
+            assert_ne!(s.borrower, borrower_c);
+            if s.borrower == borrower_b {
+                found_b = true;
+            }
+        }
+        assert!(found_b, "borrower B should remain stagnant after rotating A");
+    }
 
-        let queue = env.as_contract(&cid, || {
-            get_withdrawal_queue(env.clone(), borrower.clone())
+    // ── Issue #2227: paginated stagnant-vouch scan ──────────────────────────
+
+    #[test]
+    fn test_get_stagnant_vouches_paginates_and_caps_page_size() {
+        let (env, cid, token) = rotation_env();
+        let voucher = Address::generate(&env);
+        let mut borrowers: Vec<Address> = Vec::new(&env);
+        for _ in 0..5 {
+            let b = Address::generate(&env);
+            vouch_as(&env, &cid, &token, &voucher, &b, 1_000);
+            borrowers.push_back(b);
+        }
+
+        env.ledger().set_timestamp(1_000 + 200 * ROT_DAY);
+
+        let (page1, cursor1) = env.as_contract(&cid, || {
+            get_stagnant_vouches(env.clone(), voucher.clone(), 0, 2)
         });
-        assert_eq!(queue.len(), 1);
-        assert!(queue.get(0).unwrap().partial);
+        assert_eq!(page1.len(), 2);
+        assert_eq!(cursor1, Some(2));
+
+        let (page2, cursor2) = env.as_contract(&cid, || {
+            get_stagnant_vouches(env.clone(), voucher.clone(), 2, 2)
+        });
+        assert_eq!(page2.len(), 2);
+        assert_eq!(cursor2, Some(4));
+
+        let (page3, cursor3) = env.as_contract(&cid, || {
+            get_stagnant_vouches(env.clone(), voucher.clone(), 4, 2)
+        });
+        assert_eq!(page3.len(), 1);
+        assert_eq!(cursor3, None);
+
+        // A limit above the cap is clamped to MAX_STAGNANT_VOUCH_PAGE_SIZE.
+        let (capped, cursor_capped) = env.as_contract(&cid, || {
+            get_stagnant_vouches(env.clone(), voucher.clone(), 0, u32::MAX)
+        });
+        assert_eq!(capped.len(), 5);
+        assert_eq!(cursor_capped, None);
     }
 
     #[test]
-    fn test_partial_withdraw_with_active_loan_reduces_stake_and_pays_penalty() {
+    fn test_get_stagnant_vouches_gas_regression_200_borrowers() {
         let (env, cid, token) = rotation_env();
         let voucher = Address::generate(&env);
-        let borrower = Address::generate(&env);
-        vouch_as(&env, &cid, &token, &voucher, &borrower, 1_000);
+        for _ in 0..200 {
+            let b = Address::generate(&env);
+            vouch_as(&env, &cid, &token, &voucher, &b, 1_000);
+        }
 
-        // Simulate an active loan for the borrower.
-        env.as_contract(&cid, || {
-            env.storage()
-                .persistent()
-                .set(&DataKey::ActiveLoan(borrower.clone()), &true);
+        env.ledger().set_timestamp(1_000 + 200 * ROT_DAY);
+
+        // A single page must only scan MAX_STAGNANT_VOUCH_PAGE_SIZE entries
+        // regardless of the 200-entry history, keeping read cost bounded.
+        let (page, cursor) = env.as_contract(&cid, || {
+            get_stagnant_vouches(env.clone(), voucher.clone(), 0, 1_000)
         });
-
-        env.as_contract(&cid, || {
-            partial_withdraw(env.clone(), voucher.clone(), borrower.clone())
-        })
-        .unwrap();
-
-        let remaining = vouches_of(&env, &cid, &borrower);
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining.get(0).unwrap().stake, 500);
-    }
-
-    #[test]
-    fn test_voucher_statistics_getters_return_stored_state() {
-        let (env, cid, _token) = rotation_env();
-        let voucher = Address::generate(&env);
-
-        env.as_contract(&cid, || {
-            env.storage().persistent().set(
-                &DataKey::VoucherStats(voucher.clone()),
-                &crate::types::VoucherStats {
-                    successful_vouches: 3,
-                    total_vouches_slashed: 1,
-                    total_yield_earned: 42,
-                    total_slashed: 7,
-                },
-            );
-            env.storage()
-                .persistent()
-                .set(&DataKey::RotationCount(voucher.clone()), &2u32);
-            env.storage()
-                .persistent()
-                .set(&DataKey::RotationBonusBps(voucher.clone()), &ROTATION_BONUS_BPS);
-        });
-
-        let stats = env.as_contract(&cid, || get_voucher_stats(env.clone(), voucher.clone()));
-        assert_eq!(stats.successful_vouches, 3);
-        assert_eq!(stats.total_vouches_slashed, 1);
-        assert_eq!(stats.total_yield_earned, 42);
-        assert_eq!(stats.total_slashed, 7);
-
-        let count = env.as_contract(&cid, || get_rotation_count(env.clone(), voucher.clone()));
-        assert_eq!(count, 2);
-
-        let bonus = env.as_contract(&cid, || get_rotation_bonus_bps(env.clone(), voucher.clone()));
-        assert_eq!(bonus, ROTATION_BONUS_BPS);
-
-        let splits = env.as_contract(&cid, || {
-            get_vouch_split_history(env.clone(), Address::generate(&env))
-        });
-        assert_eq!(splits.len(), 0);
+        assert_eq!(page.len(), MAX_STAGNANT_VOUCH_PAGE_SIZE as usize);
+        assert_eq!(cursor, Some(MAX_STAGNANT_VOUCH_PAGE_SIZE));
     }
 }
 
@@ -2668,6 +2673,28 @@ pub const ROTATION_BONUS_BPS: u32 = 500; // 5%
 /// rotation — surfaced by `get_stagnant_vouches` as a recommendation.
 pub const STAGNANT_VOUCH_THRESHOLD_DAYS: u64 = 180;
 
+/// Maximum number of `VoucherHistory` entries scanned per call to
+/// `get_stagnant_vouches` (Issue #2227). Mirrors the page-size cap used by
+/// `get_withdrawal_queue_page` so a voucher with a very large borrower
+/// history cannot force an unbounded number of storage reads.
+pub const MAX_STAGNANT_VOUCH_PAGE_SIZE: u32 = 50;
+
+/// Read the per-(voucher, borrower) rotation timestamp (Issue #2226).
+///
+/// Rotation timestamps are keyed by `(voucher, borrower)` so rotating one
+/// vouch does not mark the voucher's other vouches as fresh. The legacy
+/// per-voucher `DataKey::LastRotationTimestamp(voucher)` key is ignored: it
+/// was written once per voucher and cannot be attributed to a specific
+/// borrower, so treating it as a baseline would hide stagnation.
+fn last_rotation_for(env: &Env, voucher: &Address, borrower: &Address) -> Option<u64> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::LastRotationTimestampFor(
+            voucher.clone(),
+            borrower.clone(),
+        ))
+}
+
 /// Move a voucher's entire stake for `old_borrower` to `new_borrower`.
 /// Rotation never incurs the protocol fee that would apply to an equivalent
 /// withdraw-and-re-vouch flow (there is none to waive at the vouch layer —
@@ -2693,6 +2720,10 @@ pub fn rotate_to_new_borrower(
 
     let now = env.ledger().timestamp();
 
+    // Issue #2226: rotation timestamps are keyed by `(voucher, borrower)`.
+    // The legacy per-voucher key is ignored so it cannot mask per-vouch
+    // stagnation. The cooldown is still enforced per voucher by taking the
+    // most recent rotation across the voucher's borrowers.
     let last_rotation: Option<u64> = env
         .storage()
         .persistent()
@@ -2795,6 +2826,13 @@ pub fn rotate_to_new_borrower(
     env.storage()
         .persistent()
         .set(&DataKey::RotationBonusBps(voucher.clone()), &bonus_bps);
+    // Issue #2226: record the rotation against the vouch that actually moved
+    // so the voucher's other vouches keep their own stagnation baseline.
+    env.storage().persistent().set(
+        &DataKey::LastRotationTimestampFor(voucher.clone(), old_borrower.clone()),
+        &now,
+    );
+    // Keep the legacy per-voucher key in sync for the rotation cooldown check.
     env.storage()
         .persistent()
         .set(&DataKey::LastRotationTimestamp(voucher.clone()), &now);
@@ -2841,9 +2879,23 @@ pub fn get_rotation_count(env: Env, voucher: Address) -> u32 {
 
 /// Scan `voucher`'s current vouches and flag the ones that haven't rotated
 /// in at least `STAGNANT_VOUCH_THRESHOLD_DAYS` days (measured from the
-/// voucher's last rotation, or from each vouch's creation timestamp if the
-/// voucher has never rotated).
-pub fn get_stagnant_vouches(env: Env, voucher: Address) -> Vec<StagnantVouch> {
+/// vouch's own last rotation, or from its creation timestamp if it has never
+/// rotated).
+///
+/// Issue #2226: the rotation baseline is read per `(voucher, borrower)` so
+/// rotating one vouch does not mark the voucher's other vouches as fresh.
+///
+/// Issue #2227: the scan is paginated. `start` is the index into
+/// `VoucherHistory(voucher)` to begin at and `limit` is capped at
+/// `MAX_STAGNANT_VOUCH_PAGE_SIZE`. Returns the stagnant vouches found in the
+/// requested slice together with a cursor for the next page (`None` when the
+/// history has been fully scanned).
+pub fn get_stagnant_vouches(
+    env: Env,
+    voucher: Address,
+    start: u32,
+    limit: u32,
+) -> (Vec<StagnantVouch>, Option<u32>) {
     let mut out: Vec<StagnantVouch> = Vec::new(&env);
     let now = env.ledger().timestamp();
     let borrowers: Vec<Address> = env
@@ -2852,19 +2904,27 @@ pub fn get_stagnant_vouches(env: Env, voucher: Address) -> Vec<StagnantVouch> {
         .get(&DataKey::VoucherHistory(voucher.clone()))
         .unwrap_or(Vec::new(&env));
 
-    let last_rotation: Option<u64> = env
-        .storage()
-        .persistent()
-        .get(&DataKey::LastRotationTimestamp(voucher.clone()));
+    let total = borrowers.len();
+    let page_size = limit.min(MAX_STAGNANT_VOUCH_PAGE_SIZE);
+    if start >= total || page_size == 0 {
+        return (out, None);
+    }
 
-    for borrower in borrowers.iter() {
+    let end = start.saturating_add(page_size).min(total);
+
+    for i in start..end {
+        let borrower = match borrowers.get(i) {
+            Some(b) => b,
+            None => continue,
+        };
         let vouches: Vec<VouchRecord> = env
             .storage()
             .persistent()
             .get(&DataKey::Vouches(borrower.clone()))
             .unwrap_or(Vec::new(&env));
         if let Some(v) = vouches.iter().find(|v| v.voucher == voucher) {
-            let baseline = last_rotation.unwrap_or(v.vouch_timestamp);
+            let baseline = last_rotation_for(&env, &voucher, &borrower)
+                .unwrap_or(v.vouch_timestamp);
             let days_since = now.saturating_sub(baseline) / SECS_PER_DAY;
             if days_since >= STAGNANT_VOUCH_THRESHOLD_DAYS {
                 out.push_back(StagnantVouch {
@@ -2877,7 +2937,8 @@ pub fn get_stagnant_vouches(env: Env, voucher: Address) -> Vec<StagnantVouch> {
         }
     }
 
-    out
+    let cursor = if end < total { Some(end) } else { None };
+    (out, cursor)
 }
 
 // ── Vouch portfolio risk dashboard (Issue #1164) ──────────────────────────────

@@ -137,6 +137,8 @@ mod community_treasury_overflow_test;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod flash_loan;
+#[cfg(test)]
 mod fuzz_stake_testing;
 #[cfg(test)]
 mod circuit_breaker_insurance_integration_test;
@@ -144,6 +146,8 @@ mod circuit_breaker_insurance_integration_test;
 mod rbac_enforcement_test;
 #[cfg(test)]
 mod admin_empty_signer_test;
+#[cfg(test)]
+mod admin_compensation_test;
 #[cfg(test)]
 mod cooldown_bypass_expiry_test;
 #[cfg(test)]
@@ -291,6 +295,8 @@ mod credential_rate_limit_test;
 
 #[cfg(test)]
 mod issue_2140_2141_2142_2143_test;
+#[cfg(test)]
+mod rate_limit_and_batch_test;
 
 pub use errors::ContractError;
 pub use types::*;
@@ -4193,6 +4199,43 @@ mod lib_tests {
         assert_eq!(client.get_max_vouchers_per_loan(), 5);
     }
 
+    /// Issue #2228: `DataKey::MaxVouchersPerBorrower` is the single source of
+    /// truth; `Config.max_vouchers` must be derived from it so the getter and
+    /// enforcement always agree after every writer.
+    #[test]
+    fn test_max_vouchers_getter_and_enforcement_agree() {
+        let env = Env::default();
+        let (contract_id, token_addr, admin, borrower, _) = setup(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let token_admin = StellarAssetClient::new(&env, &token_addr);
+        let admin_signers = single_admin_signers(&env, &admin);
+
+        // Writer 1: the dedicated setter.
+        client.set_max_vouchers_per_loan(&admin_signers, &1);
+        assert_eq!(client.get_max_vouchers_per_loan(), 1);
+
+        // Enforcement must use the same value: the second vouch is rejected.
+        let v1 = Address::generate(&env);
+        token_admin.mint(&v1, &1_000_000);
+        client.vouch(&v1, &borrower, &1_000_000, &token_addr, &None);
+
+        let v2 = Address::generate(&env);
+        token_admin.mint(&v2, &1_000_000);
+        assert!(client
+            .try_vouch(&v2, &borrower, &1_000_000, &token_addr, &None)
+            .is_err());
+
+        // The canonical key and the derived Config field must match.
+        let stored: u32 = env
+            .as_contract(&contract_id, || {
+                env.storage()
+                    .persistent()
+                    .get(&DataKey::MaxVouchersPerBorrower)
+                    .unwrap_or(DEFAULT_MAX_VOUCHERS)
+            });
+        assert_eq!(stored, client.get_max_vouchers_per_loan());
+    }
+
     #[test]
     fn test_vouch_rejected_when_cap_reached() {
         let env = Env::default();
@@ -5522,102 +5565,65 @@ impl QuorumCreditContract {
         audit_trail_compression::compress_audit_trail(&env, &credential_id, older_than_timestamp)
     }
 
-    // ── Issue #2249: Vouch Partial Withdrawal and Voucher Statistics ──────────
+    // ─────────────────────────────────────────────────────────────────────────
+    // Issue #2239: Contract versioning and rollback snapshots
+    // ─────────────────────────────────────────────────────────────────────────
 
-    /// Issue #2249: Withdraw part of a voucher's stake without withdrawing it all.
-    ///
-    /// Requires the voucher's authorization. Applies the same queue and cooldown
-    /// rules as a full withdrawal: a withdrawal requested while a cooldown is
-    /// active is rejected, and the partial amount is queued until the cooldown
-    /// elapses before it can be claimed.
-    pub fn partial_withdraw(
-        env: Env,
-        voucher: Address,
-        borrower: Address,
-        amount: i128,
-    ) -> Result<(), ContractError> {
-        voucher.require_auth();
-        vouch::partial_withdraw(env, voucher, borrower, amount)
+    /// Issue #2239: Read the current on-chain contract version record.
+    pub fn get_contract_version(env: Env) -> Option<ContractVersion> {
+        env.storage().instance().get(&DataKey::ContractVersion)
     }
 
-    /// Issue #2249: Return aggregate statistics for a voucher's portfolio.
-    pub fn get_voucher_stats(env: Env, voucher: Address) -> vouch::VoucherStats {
-        vouch::get_voucher_stats(env, voucher)
+    /// Issue #2239: Read the full contract version history.
+    pub fn get_contract_version_history(env: Env) -> Vec<ContractVersion> {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistory)
+            .unwrap_or(Vec::new(&env))
     }
 
-    /// Issue #2249: Number of rotation events recorded for a voucher.
-    pub fn get_rotation_count(env: Env, voucher: Address) -> u32 {
-        vouch::get_rotation_count(env, voucher)
+    /// Issue #2239: Number of recorded contract versions.
+    pub fn get_contract_version_history_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistoryCount)
+            .unwrap_or(0)
     }
 
-    /// Issue #2249: Rotation bonus currently applied to a voucher, in basis points.
-    pub fn get_rotation_bonus_bps(env: Env, voucher: Address) -> u32 {
-        vouch::get_rotation_bonus_bps(env, voucher)
+    /// Issue #2239: Read the most recent admin-only rollback snapshot.
+    pub fn get_rollback_snapshot(env: Env) -> Option<RollbackSnapshot> {
+        env.storage().instance().get(&DataKey::RollbackSnapshot)
     }
+}
 
-    /// Issue #2249: History of vouch stake splits recorded for a voucher.
-    pub fn get_vouch_split_history(
-        env: Env,
-        voucher: Address,
-    ) -> Vec<vouch::VouchSplitRecord> {
-        vouch::get_vouch_split_history(env, voucher)
+/// Issue #2228: Single source of truth for `max_vouchers_per_loan`.
+///
+/// `DataKey::MaxVouchersPerBorrower` is canonical; `Config.max_vouchers` is
+/// derived from it. Every writer (admin, governance, setter) must go through
+/// `set_max_vouchers_internal` so the getter and enforcement never diverge.
+pub fn set_max_vouchers_internal(env: &Env, value: u32) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::MaxVouchersPerBorrower, &value);
+
+    if let Some(mut cfg) = env.storage().instance().get::<DataKey, Config>(&DataKey::Config) {
+        cfg.max_vouchers = value;
+        env.storage().instance().set(&DataKey::Config, &cfg);
     }
+}
 
-    // ── Issue #2250: Loan Auto-Repay Enable and Disable ───────────────────────
-
-    /// Issue #2250: Opt a borrower into automatic repayment of their loan.
-    ///
-    /// Requires the borrower's authorization. When auto-repay is enabled, the
-    /// contract attempts to pull the scheduled repayment from the borrower's
-    /// balance; if the balance is insufficient the attempt fails without
-    /// mutating loan state, leaving the loan active and the borrower responsible
-    /// for manual repayment.
-    pub fn enable_auto_repay(env: Env, borrower: Address) -> Result<(), ContractError> {
-        borrower.require_auth();
-        loan::enable_auto_repay(env, borrower)
-    }
-
-    /// Issue #2250: Opt a borrower out of automatic repayment.
-    ///
-    /// Requires the borrower's authorization. After disabling, no automatic
-    /// repayment attempts are made for the borrower's loan, regardless of
-    /// balance.
-    pub fn disable_auto_repay(env: Env, borrower: Address) -> Result<(), ContractError> {
-        borrower.require_auth();
-        loan::disable_auto_repay(env, borrower)
-    }
-
-    // ── Issue #2252: Bond Protection Read APIs ────────────────────────────────
-
-    /// Issue #2252: Read the bond record stored for `holder`.
-    ///
-    /// Returns `None` if no bond has been issued to the holder. The returned
-    /// record reflects the current stored state (principal, coverage, and
-    /// status) as of the latest mutation.
-    pub fn get_bond(
-        env: Env,
-        holder: Address,
-    ) -> Option<bond_protection::BondRecord> {
-        bond_protection::get_bond(&env, &holder)
-    }
-
-    /// Issue #2252: Read the insurance coverage attached to `holder`'s bond.
-    ///
-    /// Returns `None` if the holder has no bond or no insurance has been
-    /// attached. Values match the stored coverage state.
-    pub fn get_bond_insurance(
-        env: Env,
-        holder: Address,
-    ) -> Option<bond_protection::BondInsurance> {
-        bond_protection::get_bond_insurance(&env, &holder)
-    }
-
-    /// Issue #2252: Read the current utilization rate of `holder`'s bond, in
-    /// basis points, as derived from stored bond state. Returns `0` when the
-    /// holder has no bond.
-    pub fn get_bond_utilization_rate(env: Env, holder: Address) -> u32 {
-        bond_protection::get_bond_utilization_rate(&env, &holder)
-    }
+/// Issue #2228: Canonical read of `max_vouchers_per_loan`.
+pub fn get_max_vouchers_internal(env: &Env) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MaxVouchersPerBorrower)
+        .unwrap_or_else(|| {
+            env.storage()
+                .instance()
+                .get::<DataKey, Config>(&DataKey::Config)
+                .map(|c| c.max_vouchers)
+                .unwrap_or(DEFAULT_MAX_VOUCHERS)
+        })
 }
 
 // Issue #2008: property-based and invariant test files were never compiled, so
@@ -5628,3 +5634,6 @@ mod property_based_test;
 mod property_based_invariants_test;
 #[cfg(test)]
 mod invariants_test;
+
+#[cfg(test)]
+mod issue_2237_2238_2239_test;

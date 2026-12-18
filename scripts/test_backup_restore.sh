@@ -29,7 +29,6 @@
 #
 #   --self-test-only   Run only the offline Correctness self-test and Safety
 #                      policy sections (no network, no credentials required).
-=======
 #
 # Required environment variables (or .env entries):
 #   CONTRACT_ID          — Contract to back up (typically a staging deployment)
@@ -187,6 +186,10 @@ run_safety_policy_test() {
     local tmpdir
     tmpdir=$(mktemp -d)
 
+    # Isolate the child drills from any credentials in the checkout's .env.
+    mkdir -p "$tmpdir/scripts"
+    cp "$SCRIPT_DIR/test_backup_restore.sh" "$tmpdir/scripts/"
+
     assert_preflight_fails() {
         local label="$1" expected_reason="$2"
         shift 2
@@ -195,7 +198,7 @@ run_safety_policy_test() {
         local out
         if out=$(env CONTRACT_ID="CSOURCE" ADMIN_KEY="SKEY" NETWORK="testnet" \
             BACKUP_TEST_HISTORY="$history" "$@" \
-            "$SCRIPT_DIR/test_backup_restore.sh" 2>&1); then
+            "$tmpdir/scripts/test_backup_restore.sh" 2>&1); then
             echo "  [ERR] $label: expected failure but script succeeded" >&2
             failures=$((failures + 1))
             return
@@ -207,6 +210,18 @@ run_safety_policy_test() {
             failures=$((failures + 1))
         fi
     }
+
+    # The scheduled drill in #2193 failed before it could attempt a restore.
+    assert_preflight_fails "missing source contract" "CONTRACT_ID is not set" \
+        CONTRACT_ID="" BACKUP_TEST_EXECUTE=true STAGING_CONTRACT_ID=CSTAGING
+    if ! jq -se '
+        length == 1 and (.[0] |
+            .status == "fail" and .failure_reason == "CONTRACT_ID is not set" and
+            .contract_id == "" and .restore_ok == "false" and .correctness == "skipped")
+    ' "$tmpdir/history.jsonl" >/dev/null; then
+        echo "  [ERR] missing source contract: incorrect preflight history" >&2
+        failures=$((failures + 1))
+    fi
 
     echo "Safety policy — BACKUP_TEST_EXECUTE=false must fail:"
     assert_preflight_fails "dry-run without execute" \
@@ -553,7 +568,7 @@ echo "$RESULT_JSON" >> "$BACKUP_TEST_HISTORY"
 # ── Coverage / success-rate summary over recorded history ────────────────────
 
 TOTAL_RUNS=$(wc -l < "$BACKUP_TEST_HISTORY" | tr -d ' ')
-PASS_RUNS=$(grep -c '"status":"pass"' "$BACKUP_TEST_HISTORY" || true)
+PASS_RUNS=$(grep -c '"status":"pass"' "$BACKUP_TEST_HISTORY" || [ $? -eq 1 ])  # zero matches is valid; other grep errors fail
 SUCCESS_RATE=$(awk -v p="$PASS_RUNS" -v t="$TOTAL_RUNS" 'BEGIN { printf "%.1f", (t > 0 ? (p / t * 100) : 0) }')
 
 echo ""
