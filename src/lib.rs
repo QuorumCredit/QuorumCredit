@@ -5523,6 +5523,34 @@ impl QuorumCreditContract {
     }
 }
 
+// ── Issue #2261: SBT attribute evolution reachable through the contract ABI ───
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2261 — Current versioned value of an SBT attribute.
+    /// Returns `SbtAttributeNotFound` if the attribute was never written.
+    pub fn get_sbt_attribute(
+        env: Env,
+        sbt_id: u64,
+        attribute: Bytes,
+    ) -> Result<sbt_attribute_evolution::SbtAttributeRecord, ContractError> {
+        sbt_attribute_evolution::get_sbt_attribute(&env, sbt_id, attribute)
+    }
+
+    /// Issue #2261 — Bounded version history of an SBT attribute, oldest first.
+    /// Returns `SbtAttributeNotFound` if the attribute was never written.
+    pub fn get_sbt_attribute_history(
+        env: Env,
+        sbt_id: u64,
+        attribute: Bytes,
+    ) -> Result<Vec<sbt_attribute_evolution::SbtAttributeHistoryEntry>, ContractError> {
+        sbt_attribute_evolution::get_sbt_attribute_history(&env, sbt_id, attribute)
+    }
+}
+
+#[cfg(test)]
+mod sbt_attribute_abi_test;
+
 // Issue #2008: property-based and invariant test files were never compiled, so
 // `cargo test` and the invariants CI workflow silently skipped them.
 #[cfg(test)]

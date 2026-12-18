@@ -74,6 +74,10 @@ pub struct SbtAttributeRecord {
     pub current_value: Bytes,
     /// Monotonically increasing version counter.  Starts at 1.
     pub version: u32,
+    /// Ledger timestamp when `current_value` (version `version`) was written.
+    /// Archived into the history entry when the next version replaces it, so
+    /// each history entry carries the time its own value was written.
+    pub updated_at: u64,
     /// Bounded history of previous versions, oldest-first.
     pub history: Vec<SbtAttributeHistoryEntry>,
 }
@@ -144,15 +148,17 @@ pub fn evolve_sbt_attribute(
         attribute: attribute.clone(),
         current_value: Bytes::new(env),
         version: 0,
+        updated_at: now,
         history: Vec::new(env),
     });
 
-    // Archive current value as a history entry (skip on first write when version == 0)
+    // Archive current value as a history entry (skip on first write when version == 0).
+    // The entry keeps the time the archived value was written, not the time it was replaced.
     if record.version > 0 {
         let entry = SbtAttributeHistoryEntry {
             version: record.version,
             value: record.current_value.clone(),
-            timestamp: now,
+            timestamp: record.updated_at,
         };
         record.history.push_back(entry);
         // Trim history to the configured cap
@@ -163,6 +169,7 @@ pub fn evolve_sbt_attribute(
 
     record.version += 1;
     record.current_value = new_value.clone();
+    record.updated_at = now;
 
     save_record(env, &record);
 
@@ -216,11 +223,11 @@ pub fn rollback_sbt_attribute(
 
     let now = env.ledger().timestamp();
 
-    // Archive current value
+    // Archive current value, stamped with the time it was originally written.
     let entry = SbtAttributeHistoryEntry {
         version: record.version,
         value: record.current_value.clone(),
-        timestamp: now,
+        timestamp: record.updated_at,
     };
     record.history.push_back(entry);
     while record.history.len() > SBT_ATTRIBUTE_HISTORY_LIMIT {
@@ -229,6 +236,7 @@ pub fn rollback_sbt_attribute(
 
     record.version += 1;
     record.current_value = target_value.clone();
+    record.updated_at = now;
 
     save_record(env, &record);
 
