@@ -196,6 +196,8 @@ mod sbt_stake_not_unlocked_test;
 mod sbt_marketplace_ownership_test;
 #[cfg(test)]
 mod sbt_privacy_modes_abi_test;
+#[cfg(test)]
+mod metadata_encryption_abi_test;
 mod weighted_stake_overflow_test;
 mod diversification_empty_history_test;
 mod loan_accrued_interest_overflow_test;
@@ -3533,6 +3535,35 @@ impl QuorumCreditContract {
             return Err(ContractError::UnauthorizedCaller);
         }
         sbt_privacy_modes::get_sbt_privacy_history(&env, sbt_id)
+    }
+
+    // ── Issue #2258: metadata encryption key rotation exposed through the ABI ──
+
+    /// Rotate the metadata encryption key for a credential, moving the stored
+    /// ciphertext from `old_key` to `new_key` and bumping the key version.
+    /// Requires admin approval. Returns the new key version.
+    pub fn rotate_encryption_key(
+        env: Env,
+        admin_signers: Vec<Address>,
+        credential_id: Address,
+        old_key: Bytes,
+        new_key: Bytes,
+    ) -> Result<u32, ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        metadata_encryption::rotate_encryption_key(env, credential_id, old_key, new_key)
+    }
+
+    /// Current metadata key version for a credential (1 if never rotated).
+    pub fn get_current_key_version(env: Env, credential_id: Address) -> u32 {
+        metadata_encryption::get_current_key_version(env, credential_id)
+    }
+
+    /// Activation record for a metadata key version.
+    pub fn get_key_version_info(
+        env: Env,
+        version: u32,
+    ) -> Result<metadata_encryption::EncryptionKeyVersion, ContractError> {
+        metadata_encryption::get_key_version_info(env, version)
     }
 }
 
