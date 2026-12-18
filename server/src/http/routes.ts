@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { logger } from "../logging/logger.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { issueToken } from "../auth/tokens.js";
+import { apiKeySubject, issueToken } from "../auth/tokens.js";
 import { loadApiKeyStore, type ApiKeyStore } from "../auth/apiKeyStore.js";
 import { defaultAuthRateLimiter, type AuthRateLimiter } from "../auth/rateLimiter.js";
 import { metrics } from "./metricsRegistry.js";
@@ -44,6 +44,8 @@ import { applyDeprecationHeaders, deprecationRegistry } from "./deprecation.js";
 import { tokenExpirationMonitor } from "../auth/tokenExpirationMonitor.js";
 import { analyticsService } from "../credentials/analyticsService.js";
 import { getClientIp } from "./clientIp.js";
+import { authenticateBearer } from "../auth/requestAuth.js";
+import { authorizeOperator, isOperatorRoute } from "./operatorAccess.js";
 // Verification path: fallback chain + cache + advisory fraud score (#2296).
 import { identityVerificationService } from "../credentials/identityVerificationService.js";
 import {
@@ -124,6 +126,29 @@ function queueIfPartitioned(
 }
 
 /**
+ * Issue #2284: submitting or abandoning a loan cart changes one borrower's state, so
+ * the caller must present a bearer token issued for that same borrower (the token's
+ * `borrower` claim). Writes the refusal and returns false when the token is missing,
+ * invalid, or bound to a different borrower.
+ */
+async function requireBorrowerCartAccess(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RouteContext,
+  borrower: string
+): Promise<boolean> {
+  const payload = await authenticateBearer(req, res, ctx);
+  if (!payload) return false;
+  if (payload.borrower !== borrower) {
+    metrics.incCounter("qc_cart_unauthorized_total");
+    res.writeHead(403, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "token is not authorized for this borrower" }));
+    return false;
+  }
+  return true;
+}
+
+/**
  * Issue #1766: HTTP status for a rejected credential link. The split keeps
  * "you pointed at something that isn't there" (404) apart from "that
  * relationship already exists / would close a cycle" (409) and "the
@@ -190,6 +215,23 @@ function verificationStatusBody(view: VerificationStatusView, cached: boolean) {
 /** Minimal router for the handful of REST endpoints this service exposes — not
  * pulling in Express for three routes. */
 export function handleHttpRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RouteContext
+): void {
+  // Issue #2285: operational and reporting routes require an operator credential.
+  // The check is async (token verification), so dispatch continues only on success.
+  const pathname = new URL(req.url ?? "", "http://internal").pathname;
+  if (isOperatorRoute(req.method ?? "GET", pathname)) {
+    void authorizeOperator(req, res, ctx).then((allowed) => {
+      if (allowed) dispatchHttpRequest(req, res, ctx);
+    });
+    return;
+  }
+  dispatchHttpRequest(req, res, ctx);
+}
+
+function dispatchHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   ctx: RouteContext
@@ -574,12 +616,13 @@ export function handleHttpRequest(
 
   if (url.pathname === "/cart/submit" && req.method === "POST") {
     readJsonBody<CartRequestBody>(req)
-      .then((body) => {
+      .then(async (body) => {
         if (!body.borrower) {
           res.writeHead(400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "borrower required" }));
           return;
         }
+        if (!(await requireBorrowerCartAccess(req, res, ctx, body.borrower))) return;
         const results = loanCartStore.submitBatch(body.borrower);
         metrics.incCounter("qc_cart_batches_submitted_total");
         res.writeHead(200, { "content-type": "application/json" });
@@ -594,12 +637,13 @@ export function handleHttpRequest(
 
   if (url.pathname === "/cart/abandon" && req.method === "POST") {
     readJsonBody<CartRequestBody>(req)
-      .then((body) => {
+      .then(async (body) => {
         if (!body.borrower) {
           res.writeHead(400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "borrower required" }));
           return;
         }
+        if (!(await requireBorrowerCartAccess(req, res, ctx, body.borrower))) return;
         const abandoned = loanCartStore.abandon(body.borrower);
         if (abandoned) {
           metrics.incCounter("qc_cart_abandoned_total");
@@ -885,13 +929,14 @@ export function handleHttpRequest(
       if (!keyStore.isValid(body.apiKey)) {
         const blocked = await rateLimiter.recordFailure(sourceIp);
 
-        // Issue #1593: Record authentication failure
-        tokenExpirationMonitor.recordFailure("invalid_key", sourceIp, body.apiKey);
+        // Issue #1593: Record authentication failure. Issue #2287: the attempted key is
+        // deliberately not recorded.
+        tokenExpirationMonitor.recordFailure("invalid_key", sourceIp);
 
         metrics.incCounter("qc_auth_failures_total");
         if (blocked) {
           // Issue #1593: Record rate limit event
-          tokenExpirationMonitor.recordFailure("rate_limited", sourceIp, body.apiKey);
+          tokenExpirationMonitor.recordFailure("rate_limited", sourceIp);
           res.writeHead(429, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "too many failed attempts — try again later" }));
         } else {
@@ -901,9 +946,11 @@ export function handleHttpRequest(
         return;
       }
 
+      // Issue #2286: the token subject is a keyed identifier, never the raw API key.
+      const subject = apiKeySubject(ctx.authSecret, body.apiKey);
       const issued = issueToken(
         ctx.authSecret,
-        body.apiKey,
+        subject,
         ctx.tokenTtlSeconds,
         body.borrower,
         keyStore.getTier(body.apiKey),
@@ -917,7 +964,7 @@ export function handleHttpRequest(
       tokenExpirationMonitor.registerToken(
         issued.jti,
         expiresAt,
-        body.apiKey,
+        subject,
         now * 1000
       );
 

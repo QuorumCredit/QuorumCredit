@@ -6,6 +6,7 @@ import { auditReportGenerator } from "../src/batch/auditReportGenerator.js";
 import { batchVerificationStore } from "../src/batch/batchVerificationStore.js";
 import { analyticsService } from "../src/credentials/analyticsService.js";
 import { tokenExpirationMonitor } from "../src/auth/tokenExpirationMonitor.js";
+import { issueToken } from "../src/auth/tokens.js";
 
 describe("parseBoundedInt (#2086)", () => {
   it("returns the fallback when the parameter is missing or blank", () => {
@@ -36,9 +37,17 @@ describe("parseBoundedInt (#2086)", () => {
   });
 });
 
-function fakeReq(url: string): IncomingMessage {
-  return { url, method: "GET", headers: { host: "internal" } } as unknown as IncomingMessage;
+function fakeReq(url: string, headers: Record<string, string> = {}): IncomingMessage {
+  return { url, method: "GET", headers: { host: "internal", ...headers } } as unknown as IncomingMessage;
 }
+
+// Issue #2285: operator routes are gated; use an operator-role token for these checks.
+const operatorAuth = {
+  authorization: `Bearer ${issueToken("test-secret", "operator-subject", 60, undefined, undefined, "operator").token}`,
+};
+
+/** Operator routes authenticate asynchronously before dispatching. */
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 function fakeRes() {
   const res = {
@@ -66,18 +75,25 @@ describe("routes apply bounded query parameters (#2086)", () => {
     vi.restoreAllMocks();
   });
 
-  it("/audit-report/history clamps limit=1e9 and survives limit=abc", () => {
+  it("/audit-report/history clamps limit=1e9 and survives limit=abc", async () => {
     const spy = vi.spyOn(auditReportGenerator, "getReportHistory").mockReturnValue([]);
-    handleHttpRequest(fakeReq("/audit-report/history?limit=1e9"), fakeRes(), ctx);
+    handleHttpRequest(fakeReq("/audit-report/history?limit=1e9", operatorAuth), fakeRes(), ctx);
+    await flush();
     expect(spy).toHaveBeenLastCalledWith(200);
 
-    handleHttpRequest(fakeReq("/audit-report/history?limit=abc"), fakeRes(), ctx);
+    handleHttpRequest(fakeReq("/audit-report/history?limit=abc", operatorAuth), fakeRes(), ctx);
+    await flush();
     expect(spy).toHaveBeenLastCalledWith(50);
   });
 
-  it("/auth/tokens/warnings/recent bounds limit", () => {
+  it("/auth/tokens/warnings/recent bounds limit", async () => {
     const spy = vi.spyOn(tokenExpirationMonitor, "getRecentWarnings").mockReturnValue([]);
-    handleHttpRequest(fakeReq("/auth/tokens/warnings/recent?limit=1e9"), fakeRes(), ctx);
+    handleHttpRequest(
+      fakeReq("/auth/tokens/warnings/recent?limit=1e9", operatorAuth),
+      fakeRes(),
+      ctx
+    );
+    await flush();
     expect(spy).toHaveBeenLastCalledWith(200);
   });
 
