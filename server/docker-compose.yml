@@ -32,6 +32,12 @@ services:
       - ../tools/indexer:/data:ro
     ports:
       - "4000:4000"
+    healthcheck: &broadcast-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     depends_on:
       redis:
         condition: service_healthy
@@ -47,6 +53,7 @@ services:
       - ../tools/indexer:/data:ro
     ports:
       - "4001:4000"
+    healthcheck: *broadcast-healthcheck
     depends_on:
       redis:
         condition: service_healthy
