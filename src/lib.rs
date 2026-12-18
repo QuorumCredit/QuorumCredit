@@ -194,6 +194,8 @@ mod loan_cart_test;
 mod repay_validation_test;
 mod sbt_stake_not_unlocked_test;
 mod sbt_marketplace_ownership_test;
+#[cfg(test)]
+mod sbt_privacy_modes_abi_test;
 mod weighted_stake_overflow_test;
 mod diversification_empty_history_test;
 mod loan_accrued_interest_overflow_test;
@@ -3461,6 +3463,76 @@ impl QuorumCreditContract {
         permission: u32,
     ) -> Result<(), ContractError> {
         field_permissions::set_default_field_permission(&env, &credential_id, permission)
+    }
+
+    // ── Issue #2257: SBT privacy modes exposed through the contract ABI ──────
+
+    /// Set the privacy mode (`Public`, `FriendsOnly`, `Private`) for an SBT.
+    /// The first call for an `sbt_id` establishes `holder`; later calls must come
+    /// from that holder.
+    pub fn set_sbt_privacy_mode(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        mode: sbt_privacy_modes::PrivacyMode,
+    ) -> Result<(), ContractError> {
+        sbt_privacy_modes::set_sbt_privacy_mode(&env, holder, sbt_id, mode)
+    }
+
+    /// Add `friend` to the SBT's allow-list used by `FriendsOnly` mode. Holder only.
+    pub fn add_sbt_friend(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        friend: Address,
+    ) -> Result<(), ContractError> {
+        sbt_privacy_modes::add_sbt_friend(&env, holder, sbt_id, friend)
+    }
+
+    /// Remove `friend` from the SBT's allow-list. Holder only.
+    pub fn remove_sbt_friend(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        friend: Address,
+    ) -> Result<(), ContractError> {
+        sbt_privacy_modes::remove_sbt_friend(&env, holder, sbt_id, friend)
+    }
+
+    /// Whether `viewer` may see the SBT's details under its current privacy mode.
+    /// `viewer` must authorize the call, so the friends list cannot be probed
+    /// for an address that does not sign.
+    pub fn check_sbt_access(env: Env, sbt_id: u64, viewer: Address) -> bool {
+        viewer.require_auth();
+        sbt_privacy_modes::check_sbt_access(&env, sbt_id, viewer)
+    }
+
+    /// Read the full privacy record for an SBT. Returns `UnauthorizedCaller` when
+    /// `viewer` is not allowed to see it under the current mode.
+    pub fn get_sbt_privacy_record(
+        env: Env,
+        sbt_id: u64,
+        viewer: Address,
+    ) -> Result<sbt_privacy_modes::SbtPrivacyRecord, ContractError> {
+        viewer.require_auth();
+        if !sbt_privacy_modes::check_sbt_access(&env, sbt_id, viewer) {
+            return Err(ContractError::UnauthorizedCaller);
+        }
+        sbt_privacy_modes::get_sbt_privacy_record(&env, sbt_id)
+    }
+
+    /// Read the bounded mode-change history for an SBT, under the same access
+    /// rule as `get_sbt_privacy_record`.
+    pub fn get_sbt_privacy_history(
+        env: Env,
+        sbt_id: u64,
+        viewer: Address,
+    ) -> Result<Vec<sbt_privacy_modes::SbtPrivacyHistoryEntry>, ContractError> {
+        viewer.require_auth();
+        if !sbt_privacy_modes::check_sbt_access(&env, sbt_id, viewer) {
+            return Err(ContractError::UnauthorizedCaller);
+        }
+        sbt_privacy_modes::get_sbt_privacy_history(&env, sbt_id)
     }
 }
 
