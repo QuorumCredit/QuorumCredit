@@ -29,3 +29,6 @@ jobs:
 
       - name: Verify relative Markdown links in docs resolve
         run: python3 scripts/check_doc_links.py
+
+      - name: Test invoke_request_loan.sh rejects shell injection
+        run: bash scripts/test_invoke_request_loan.sh
