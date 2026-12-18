@@ -5591,6 +5591,41 @@ impl QuorumCreditContract {
 #[cfg(test)]
 mod sbt_lineage_abi_test;
 
+// ── Issue #2264: SBT staking reachable through the contract ABI ──────────────
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2264 — Stake record for `(holder, sbt_id)`, or `None` if never staked.
+    pub fn get_sbt_stake(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+    ) -> Option<sbt_staking::SbtStakeRecord> {
+        sbt_staking::get_sbt_stake(&env, holder, sbt_id)
+    }
+
+    /// Issue #2264 — Lock `amount` against an SBT for `duration` seconds to earn a reward.
+    /// Requires the holder's authorization.
+    pub fn stake_sbt(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        amount: i128,
+        duration: u64,
+    ) -> Result<(), ContractError> {
+        sbt_staking::stake_sbt(&env, holder, sbt_id, amount, duration)
+    }
+
+    /// Issue #2264 — Unlock a matured SBT stake and pay out principal plus reward.
+    /// Requires the holder's authorization. Fails with `StakeNotUnlocked` before maturity.
+    pub fn claim_sbt_reward(env: Env, holder: Address, sbt_id: u64) -> Result<(), ContractError> {
+        sbt_staking::claim_sbt_reward(&env, holder, sbt_id)
+    }
+}
+
+#[cfg(test)]
+mod sbt_staking_abi_test;
+
 // Issue #2008: property-based and invariant test files were never compiled, so
 // `cargo test` and the invariants CI workflow silently skipped them.
 #[cfg(test)]

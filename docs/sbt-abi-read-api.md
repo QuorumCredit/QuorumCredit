@@ -97,4 +97,26 @@ Rules:
 
 ## Staking (issue #2264)
 
-_Section added in a later commit on this branch._
+Module: `src/sbt_staking.rs`
+
+| Entry point | Auth | Returns |
+| --- | --- | --- |
+| `get_sbt_stake(holder, sbt_id)` | none | `Option<SbtStakeRecord>` |
+| `stake_sbt(holder, sbt_id, amount, duration)` | holder | `Result<(), ContractError>` |
+| `claim_sbt_reward(holder, sbt_id)` | holder | `Result<(), ContractError>` |
+
+`SbtStakeRecord`:
+
+- `sbt_id`, `holder`, `amount` (stroops) — the stake.
+- `lock_duration_secs`, `staked_at`, `unlocks_at` — the lock window.
+- `reward` — computed and locked in at stake time.
+- `claimed` — set once the payout has been made.
+
+Rules:
+
+- One active stake per `(holder, sbt_id)`. Restaking is allowed after a claim.
+- `stake_sbt` transfers `amount` from the holder into the contract. `amount` must be
+  positive and `duration` within the configured lock bounds.
+- `claim_sbt_reward` pays `amount + reward` once `unlocks_at` has passed. Before that it
+  returns `StakeNotUnlocked`.
+- The reward is paid from the contract balance, so the admin must keep it funded.
