@@ -671,6 +671,9 @@ pub fn batch_update_config(
             panic_with_error!(&env, ContractError::InvalidAmount);
         }
         cfg.max_vouchers = v;
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxVouchersPerBorrower, &v);
     }
     if let Some(v) = min_loan_amount {
         if v <= 0 {
@@ -1033,16 +1036,29 @@ pub fn is_whitelist_enabled(env: Env) -> bool {
         .unwrap_or(false)
 }
 
+/// Issue #2228: Single canonical writer for the max-vouchers-per-loan limit.
+/// Keeps `Config.max_vouchers` and `DataKey::MaxVouchersPerBorrower` in sync so
+/// the getter and the enforcement path can never diverge.
+pub(crate) fn write_max_vouchers_per_loan(env: &Env, max_vouchers: u32) -> Result<(), ContractError> {
+    if max_vouchers == 0 {
+        return Err(ContractError::InvalidAmount);
+    }
+    let mut cfg = config(env);
+    cfg.max_vouchers = max_vouchers;
+    env.storage().instance().set(&DataKey::Config, &cfg);
+    env.storage()
+        .instance()
+        .set(&DataKey::MaxVouchersPerBorrower, &max_vouchers);
+    Ok(())
+}
+
 pub fn set_max_vouchers_per_borrower(env: Env, admin_signers: Vec<Address>, max_vouchers: u32) {
     if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::SetLoanParams) {
         panic_with_error!(&env, err);
     }
-    if max_vouchers == 0 {
-        panic_with_error!(&env, ContractError::InvalidAmount);
+    if let Err(err) = write_max_vouchers_per_loan(&env, max_vouchers) {
+        panic_with_error!(&env, err);
     }
-    env.storage()
-        .instance()
-        .set(&DataKey::MaxVouchersPerBorrower, &max_vouchers);
     env.events().publish(
         (symbol_short!("admin"), symbol_short!("maxvchbr")),
         (
@@ -2143,12 +2159,7 @@ fn execute_governance_action_internal(
             env.storage().instance().set(&DataKey::MinVouchers, count);
         }
         GovernanceAction::SetMaxVouchersPerBorrower(count) => {
-            if *count == 0 {
-                return Err(ContractError::InvalidAmount);
-            }
-            env.storage()
-                .instance()
-                .set(&DataKey::MaxVouchersPerBorrower, count);
+            write_max_vouchers_per_loan(env, *count)?;
         }
         GovernanceAction::SetMaxLoanToStakeRatio(ratio) => {
             if *ratio == 0 {
@@ -2766,6 +2777,22 @@ pub fn backfill_payment_history(
         _ => return Err(ContractError::InvalidStateTransition),
     }
 
+    // Load any existing history so chunk replays are idempotent (Issue #2225).
+    let mut history: crate::types::Vec<crate::types::PaymentRecord> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::PaymentHistory(loan_id))
+        .unwrap_or_else(|| crate::types::Vec::new(&env));
+
+    let stored_tail: i128 = if history.is_empty() {
+        -1
+    } else {
+        history
+            .get(history.len() - 1)
+            .map(|r| r.cumulative_repaid)
+            .unwrap_or(-1)
+    };
+
     // Validate the payment records: amount > 0, cumulative_repaid monotonically increasing.
     let mut last_cumulative: i128 = -1;
     for record in payment_records.iter() {
@@ -2778,15 +2805,22 @@ pub fn backfill_payment_history(
         last_cumulative = record.cumulative_repaid;
     }
 
-    // Write the records, appending to any existing history so the function is
-    // safe to call multiple times (e.g. when backfilling in chunks).
-    let mut history: crate::types::Vec<crate::types::PaymentRecord> = env
-        .storage()
-        .persistent()
-        .get(&DataKey::PaymentHistory(loan_id))
-        .unwrap_or_else(|| crate::types::Vec::new(&env));
-
+    // Skip any leading records already covered by the stored history tail so
+    // re-running a chunk does not duplicate records.
+    let mut new_records: crate::types::Vec<crate::types::PaymentRecord> =
+        crate::types::Vec::new(&env);
     for record in payment_records.iter() {
+        if record.cumulative_repaid > stored_tail {
+            new_records.push_back(record);
+        }
+    }
+
+    if new_records.is_empty() && !payment_records.is_empty() {
+        // Entire chunk is a replay of already-stored history — nothing to do.
+        return Ok(());
+    }
+
+    for record in new_records.iter() {
         history.push_back(record);
     }
 
@@ -2800,4 +2834,64 @@ pub fn backfill_payment_history(
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod backfill_payment_history_tests {
+    use super::*;
+    use crate::types::{LoanRecord, LoanStatus, PaymentRecord};
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::Env;
+
+    fn setup_terminal_loan(env: &Env, loan_id: u64) -> Address {
+        let borrower = Address::generate(env);
+        let loan = LoanRecord {
+            borrower: borrower.clone(),
+            status: LoanStatus::Repaid,
+            ..Default::default()
+        };
+        env.storage().persistent().set(&DataKey::Loan(loan_id), &loan);
+        borrower
+    }
+
+    #[test]
+    fn backfill_chunk_replay_is_idempotent() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let loan_id = 42u64;
+        let _borrower = setup_terminal_loan(&env, loan_id);
+
+        let signers = Vec::new(&env);
+        let mut chunk = Vec::new(&env);
+        chunk.push_back(PaymentRecord {
+            amount: 100,
+            cumulative_repaid: 100,
+            timestamp: 1,
+        });
+        chunk.push_back(PaymentRecord {
+            amount: 100,
+            cumulative_repaid: 200,
+            timestamp: 2,
+        });
+
+        backfill_payment_history(env.clone(), signers.clone(), loan_id, chunk.clone())
+            .expect("first backfill should succeed");
+        let after_first: Vec<PaymentRecord> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PaymentHistory(loan_id))
+            .unwrap();
+        assert_eq!(after_first.len(), 2);
+
+        backfill_payment_history(env.clone(), signers, loan_id, chunk)
+            .expect("replayed chunk should be a no-op");
+        let after_second: Vec<PaymentRecord> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PaymentHistory(loan_id))
+            .unwrap();
+        assert_eq!(after_second.len(), after_first.len());
+        assert_eq!(after_second.get(0), after_first.get(0));
+        assert_eq!(after_second.get(1), after_first.get(1));
+    }
 }

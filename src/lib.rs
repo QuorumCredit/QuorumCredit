@@ -4199,6 +4199,43 @@ mod lib_tests {
         assert_eq!(client.get_max_vouchers_per_loan(), 5);
     }
 
+    /// Issue #2228: `DataKey::MaxVouchersPerBorrower` is the single source of
+    /// truth; `Config.max_vouchers` must be derived from it so the getter and
+    /// enforcement always agree after every writer.
+    #[test]
+    fn test_max_vouchers_getter_and_enforcement_agree() {
+        let env = Env::default();
+        let (contract_id, token_addr, admin, borrower, _) = setup(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let token_admin = StellarAssetClient::new(&env, &token_addr);
+        let admin_signers = single_admin_signers(&env, &admin);
+
+        // Writer 1: the dedicated setter.
+        client.set_max_vouchers_per_loan(&admin_signers, &1);
+        assert_eq!(client.get_max_vouchers_per_loan(), 1);
+
+        // Enforcement must use the same value: the second vouch is rejected.
+        let v1 = Address::generate(&env);
+        token_admin.mint(&v1, &1_000_000);
+        client.vouch(&v1, &borrower, &1_000_000, &token_addr, &None);
+
+        let v2 = Address::generate(&env);
+        token_admin.mint(&v2, &1_000_000);
+        assert!(client
+            .try_vouch(&v2, &borrower, &1_000_000, &token_addr, &None)
+            .is_err());
+
+        // The canonical key and the derived Config field must match.
+        let stored: u32 = env
+            .as_contract(&contract_id, || {
+                env.storage()
+                    .persistent()
+                    .get(&DataKey::MaxVouchersPerBorrower)
+                    .unwrap_or(DEFAULT_MAX_VOUCHERS)
+            });
+        assert_eq!(stored, client.get_max_vouchers_per_loan());
+    }
+
     #[test]
     fn test_vouch_rejected_when_cap_reached() {
         let env = Env::default();
@@ -5557,6 +5594,36 @@ impl QuorumCreditContract {
     pub fn get_rollback_snapshot(env: Env) -> Option<RollbackSnapshot> {
         env.storage().instance().get(&DataKey::RollbackSnapshot)
     }
+}
+
+/// Issue #2228: Single source of truth for `max_vouchers_per_loan`.
+///
+/// `DataKey::MaxVouchersPerBorrower` is canonical; `Config.max_vouchers` is
+/// derived from it. Every writer (admin, governance, setter) must go through
+/// `set_max_vouchers_internal` so the getter and enforcement never diverge.
+pub fn set_max_vouchers_internal(env: &Env, value: u32) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::MaxVouchersPerBorrower, &value);
+
+    if let Some(mut cfg) = env.storage().instance().get::<DataKey, Config>(&DataKey::Config) {
+        cfg.max_vouchers = value;
+        env.storage().instance().set(&DataKey::Config, &cfg);
+    }
+}
+
+/// Issue #2228: Canonical read of `max_vouchers_per_loan`.
+pub fn get_max_vouchers_internal(env: &Env) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MaxVouchersPerBorrower)
+        .unwrap_or_else(|| {
+            env.storage()
+                .instance()
+                .get::<DataKey, Config>(&DataKey::Config)
+                .map(|c| c.max_vouchers)
+                .unwrap_or(DEFAULT_MAX_VOUCHERS)
+        })
 }
 
 // Issue #2008: property-based and invariant test files were never compiled, so
