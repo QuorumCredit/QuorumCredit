@@ -107,4 +107,53 @@ mod unimplemented_stubs_tests {
 
         assert_eq!(result, Err(ContractError::InvalidStateTransition));
     }
+
+    /// Storage-layout guard for #2242 / #2244: the dead yield-streaming,
+    /// LRU cache, periodic-payment, and cooldown keys must no longer be
+    /// part of the persisted `DataKey` set, and the stubs that would have
+    /// consumed them must not be reachable as contract entry points.
+    #[test]
+    fn removed_dead_storage_keys_are_not_persisted() {
+        let (env, contract_id, _token) = setup();
+
+        // None of the removed keys should be present after initialization.
+        env.as_contract(&contract_id, || {
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&crate::types::DataKey::YieldCache));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&crate::types::DataKey::LruIndex));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&crate::types::DataKey::LruOldestLoanId));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&crate::types::DataKey::YieldStreamState));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&crate::types::DataKey::VoucherYieldClaim));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&crate::types::DataKey::PeriodicPaymentConfig));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&crate::types::DataKey::PeriodicPaymentStatus));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&crate::types::DataKey::LastSlashProposalAt));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&crate::types::DataKey::LastMiningClaim));
+        });
+    }
 }

@@ -1,3 +1,9 @@
+import {
+  DEFAULT_ASSIGNMENT_POLICY,
+  validateAssignmentPolicy,
+  type AssignmentPolicy,
+} from "./quorum/quorumPolicy.js";
+
 export interface ServerConfig {
   port: number;
   redisUrl: string | undefined;
@@ -12,6 +18,8 @@ export interface ServerConfig {
   connectionQueueMax: number;
   /** How often the bridge polls the indexer DB for newly-inserted rows. */
   bridgePollIntervalMs: number;
+  /** Issue #2288: hard deadline for graceful shutdown before the process is forced to exit. */
+  shutdownTimeoutMs: number;
   /** How long a bridge leader lock is held before it must be renewed. */
   leaderLockTtlMs: number;
   instanceId: string;
@@ -47,6 +55,13 @@ export interface ServerConfig {
     failureThreshold: number;
     maxQueuedWrites: number;
   };
+  /**
+   * Relay pub/sub for multi-instance deployments without Redis (issue #2298). Not Redis and
+   * not authenticated: intended for trusted private networks, dev and tests. See server/README.md.
+   */
+  relay: RelayConfig;
+  /** Quorum rules applied to every attestor assignment (#2299). */
+  quorumAssignmentPolicy: AssignmentPolicy;
   /** Soroban RPC configuration for recurring payment execution (issue #1362). */
   sorobanRpc: {
     url: string | undefined;
@@ -61,6 +76,46 @@ function envInt(name: string, fallback: number): number {
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/** Like envInt, but `undefined` when the variable is unset or not a valid port (0-65535). */
+function envPort(name: string, env: NodeJS.ProcessEnv): number | undefined {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535 ? parsed : undefined;
+}
+
+/** Quorum rules for attestor assignment (#2299). Validated when the config loads. */
+function loadAssignmentPolicy(env: NodeJS.ProcessEnv): AssignmentPolicy {
+  const minMembersRaw = env.QUORUM_MIN_ASSIGNMENT_MEMBERS;
+  const minScoreRaw = env.QUORUM_MIN_ASSIGNMENT_SCORE;
+  const policy: AssignmentPolicy = {
+    minMembers: minMembersRaw?.trim() ? Number(minMembersRaw) : DEFAULT_ASSIGNMENT_POLICY.minMembers,
+    minScore: minScoreRaw?.trim() ? Number(minScoreRaw) : DEFAULT_ASSIGNMENT_POLICY.minScore,
+  };
+  validateAssignmentPolicy(policy);
+  return policy;
+}
+
+export interface RelayConfig {
+  /** RELAY_SERVER_PORT: when set, this instance runs the relay server on this port. */
+  serverPort: number | undefined;
+  /** RELAY_SERVER_HOST: bind address for the relay server. Defaults to 127.0.0.1. */
+  serverHost: string;
+  /** RELAY_PORT: when set (and no REDIS_URL), this instance pub/sub connects to the relay on this port. */
+  clientPort: number | undefined;
+  /** RELAY_HOST: host the relay client connects to. Defaults to 127.0.0.1. */
+  clientHost: string;
+}
+
+export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
+  return {
+    serverPort: envPort("RELAY_SERVER_PORT", env),
+    serverHost: env.RELAY_SERVER_HOST?.trim() || "127.0.0.1",
+    clientPort: envPort("RELAY_PORT", env),
+    clientHost: env.RELAY_HOST?.trim() || "127.0.0.1",
+  };
 }
 
 function envFloat(name: string): number | undefined {
@@ -147,8 +202,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     },
     connectionQueueMax: envInt("CONN_QUEUE_MAX", 500),
     bridgePollIntervalMs: envInt("BRIDGE_POLL_INTERVAL_MS", 250),
+    shutdownTimeoutMs: envInt("SHUTDOWN_TIMEOUT_MS", 10_000),
     leaderLockTtlMs: envInt("LEADER_LOCK_TTL_MS", 5000),
-    instanceId: env.INSTANCE_ID ?? `inst-${process.pid}-${Math.random().toString(36).slice(2, 8)}`,
+    instanceId: env.INSTANCE_ID ?? getInstanceId(),
     serviceVersion: env.SERVICE_VERSION ?? "dev",
     allowPrivateWebhookHosts,
     costAllocation: {
@@ -165,6 +221,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       intervalMs: envInt("WS_HEARTBEAT_INTERVAL_MS", 30_000),
       idleTimeoutMs: envInt("WS_IDLE_TIMEOUT_MS", 60_000),
     },
+    relay: loadRelayConfig(env),
+    quorumAssignmentPolicy: loadAssignmentPolicy(env),
     sorobanRpc: {
       url: env.SOROBAN_RPC_URL,
       contractId: env.QUORUM_CREDIT_CONTRACT_ID,

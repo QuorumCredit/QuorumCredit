@@ -205,3 +205,178 @@ fn test_zero_cooldown_secs_disables_cooldown() {
     client.vouch(&voucher, &borrower2, &1_000_000, &token_addr, &None);
     client.vouch(&voucher, &borrower3, &1_000_000, &token_addr, &None);
 }
+
+// ── Partial withdrawal helpers ────────────────────────────────────────────────
+
+/// Creates a borrower with an active loan backed by `voucher`'s stake.
+/// Returns the borrower address.
+fn setup_active_loan(
+    env: &Env,
+    client: &QuorumCreditContractClient,
+    token_addr: &Address,
+    voucher: &Address,
+    stake: i128,
+) -> Address {
+    let borrower = Address::generate(env);
+    client.vouch(voucher, &borrower, &stake, token_addr, &None);
+    client.request_loan(
+        &borrower,
+        &(stake / 2),
+        &stake,
+        token_addr,
+        &Vec::new(env),
+    );
+    borrower
+}
+
+// ── Test 6: partial withdrawal during an active loan is queued ────────────────
+
+#[test]
+fn test_partial_withdraw_during_active_loan_is_queued() {
+    let env = Env::default();
+    let (contract_id, token_addr, _admin, _borrower, voucher) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    let stake = 1_000_000i128;
+    let borrower = setup_active_loan(&env, &client, &token_addr, &voucher, stake);
+
+    // Partial withdrawal while the loan is active must be queued, not rejected
+    let result = client.try_partial_withdraw(&voucher, &borrower, &(stake / 4));
+    assert!(
+        result.is_ok(),
+        "Partial withdrawal during an active loan should be queued, got: {:?}",
+        result
+    );
+
+    // The queued amount must be recorded for (borrower, voucher)
+    env.as_contract(&contract_id, || {
+        let queued: Option<i128> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingWithdrawal(borrower.clone(), voucher.clone()));
+        assert_eq!(
+            queued,
+            Some(stake / 4),
+            "Queued partial withdrawal amount should be recorded"
+        );
+    });
+
+    // The voucher's stake must remain untouched until the loan is repaid
+    let stats = client.get_voucher_stats(&voucher);
+    assert_eq!(
+        stats.total_staked, stake,
+        "Stake must not be reduced while the withdrawal is queued"
+    );
+}
+
+// ── Test 7: partial withdrawal respects the same queue rules as full withdrawal ─
+
+#[test]
+fn test_partial_withdraw_queue_rules_match_full_withdraw() {
+    let env = Env::default();
+    let (contract_id, token_addr, _admin, _borrower, voucher) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    let stake = 1_000_000i128;
+    let borrower = setup_active_loan(&env, &client, &token_addr, &voucher, stake);
+
+    // Queue a partial withdrawal
+    client.partial_withdraw(&voucher, &borrower, &(stake / 4));
+
+    // A second queued withdrawal for the same (borrower, voucher) must be rejected
+    // exactly like a duplicate full withdrawal request.
+    let second = client.try_partial_withdraw(&voucher, &borrower, &(stake / 4));
+    assert!(
+        second.is_err(),
+        "A second queued withdrawal for the same loan must be rejected"
+    );
+
+    // Requesting more than the staked amount must also be rejected
+    let too_much = client.try_partial_withdraw(&voucher, &borrower, &(stake + 1));
+    assert!(
+        too_much.is_err(),
+        "Partial withdrawal larger than the stake must be rejected"
+    );
+}
+
+// ── Test 8: statistics getters reflect stored values after partial withdrawal ──
+
+#[test]
+fn test_voucher_stats_getters_after_partial_withdraw() {
+    let env = Env::default();
+    let (contract_id, token_addr, _admin, _borrower, voucher) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    let stake = 1_000_000i128;
+    let borrower = setup_active_loan(&env, &client, &token_addr, &voucher, stake);
+
+    client.partial_withdraw(&voucher, &borrower, &(stake / 4));
+
+    // Statistics getters must be reachable and consistent with stored state
+    let stats = client.get_voucher_stats(&voucher);
+    assert_eq!(stats.total_staked, stake);
+    assert_eq!(stats.active_loans, 1);
+
+    let rotation_count = client.get_rotation_count(&voucher);
+    let rotation_bonus_bps = client.get_rotation_bonus_bps(&voucher);
+    assert_eq!(
+        rotation_count, 0,
+        "A fresh voucher should have no completed rotations"
+    );
+    assert_eq!(
+        rotation_bonus_bps, 0,
+        "A fresh voucher should have no rotation bonus"
+    );
+
+    let history = client.get_vouch_split_history(&voucher);
+    assert!(
+        history.is_empty(),
+        "No split history should exist before any split occurs"
+    );
+}
+
+// ── Test 9: partial withdrawal cooldown interaction ───────────────────────────
+
+#[test]
+fn test_partial_withdraw_cooldown_interaction() {
+    let env = Env::default();
+    let (contract_id, token_addr, _admin, _borrower, voucher) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    let stake = 1_000_000i128;
+    let borrower = setup_active_loan(&env, &client, &token_addr, &voucher, stake);
+
+    // Queue a partial withdrawal
+    client.partial_withdraw(&voucher, &borrower, &(stake / 4));
+
+    // Repay the loan so the queued withdrawal can be processed
+    client.repay(&borrower, &token_addr);
+
+    // Immediately after repayment the cooldown window is still active, so the
+    // queued withdrawal must not be released yet.
+    let early = client.try_withdraw(&voucher, &borrower);
+    assert!(
+        early.is_err(),
+        "Queued withdrawal must not be released while the cooldown is active"
+    );
+
+    // Advance past the cooldown window — the queued partial withdrawal is now
+    // eligible for release.
+    env.ledger()
+        .with_mut(|l| l.timestamp += DEFAULT_VOUCH_COOLDOWN_SECS + 1);
+
+    let released = client.try_withdraw(&voucher, &borrower);
+    assert!(
+        released.is_ok(),
+        "Queued partial withdrawal should be released after the cooldown elapses, got: {:?}",
+        released
+    );
+
+    // The stake should now reflect the partial withdrawal
+    let stats = client.get_voucher_stats(&voucher);
+    assert_eq!(
+        stats.total_staked,
+        stake - (stake / 4),
+        "Stake should be reduced by the released partial withdrawal amount"
+    );
+}

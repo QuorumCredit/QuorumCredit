@@ -1,4 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode } from "react";
+import { reportCaughtError } from "./errorReporting";
 
 // ---------------------------------------------------------------------------
 // Generic ErrorBoundary
@@ -40,9 +41,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    // Log to console in development; in production this could be sent to
-    // an error-reporting service (e.g., Sentry).
-    console.error("[ErrorBoundary] Caught render error:", error, info.componentStack);
+    reportCaughtError({ source: "ErrorBoundary", error, componentStack: info.componentStack });
   }
 
   render() {
@@ -86,7 +85,7 @@ export class LoanCardErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("[LoanCardErrorBoundary] Caught render error in LoanCard:", error, info.componentStack);
+    reportCaughtError({ source: "LoanCardErrorBoundary", error, componentStack: info.componentStack });
   }
 
   render() {
@@ -143,7 +142,7 @@ export class DashboardErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("[DashboardErrorBoundary] Fatal dashboard render error:", error, info.componentStack);
+    reportCaughtError({ source: "DashboardErrorBoundary", error, componentStack: info.componentStack });
   }
 
   render() {

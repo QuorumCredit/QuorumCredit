@@ -1,17 +1,25 @@
 import "./i18n"; // must be imported before any component that calls useTranslation()
 import React from "react";
 import ReactDOM from "react-dom/client";
-import LoanStatusDashboard from "./LoanStatusDashboard";
+import App from "./App";
+import ConfigError from "./ConfigError";
+import { resolveDashboardConfig } from "./config";
 
 const root = document.getElementById("root");
 if (root) {
+  const result = resolveDashboardConfig(import.meta.env);
   ReactDOM.createRoot(root).render(
     <React.StrictMode>
-      <LoanStatusDashboard
-        borrower={import.meta.env.VITE_BORROWER ?? ""}
-        wsUrl={import.meta.env.VITE_WS_URL ?? "http://localhost:3000"}
-        apiKey={import.meta.env.VITE_API_KEY}
-      />
+      {result.ok ? (
+        <App
+          borrower={result.config.borrower}
+          wsUrl={result.config.wsUrl}
+          apiKey={result.config.apiKey}
+          apiBaseUrl={result.config.apiBaseUrl}
+        />
+      ) : (
+        <ConfigError errors={result.errors} />
+      )}
     </React.StrictMode>,
   );
 }

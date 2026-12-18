@@ -89,7 +89,7 @@ jobs:
             aquasec/trivy:latest image \
             --format json \
             --output /workspace/reports/server-vulnerabilities.json \
-            quorum-credit-server:${{ github.sha }} || true
+            quorum-credit-server:${{ github.sha }} || { echo "::error::Trivy scan of the server image failed"; exit 1; }
 
           # Convert JSON to human-readable report
           python3 scripts/parse-vulnerabilities.py \
@@ -207,7 +207,7 @@ jobs:
             aquasec/trivy:latest image \
             --format json \
             --output /workspace/reports/indexer-vulnerabilities.json \
-            quorum-credit-indexer:${{ github.sha }} || true
+            quorum-credit-indexer:${{ github.sha }} || { echo "::error::Trivy scan of the indexer image failed"; exit 1; }
 
       - name: Comment PR with vulnerability summary
         if: github.event_name == 'pull_request'

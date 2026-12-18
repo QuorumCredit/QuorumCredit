@@ -1,10 +1,16 @@
 # Trivy Vulnerability Ignore List
-# Format: CVE-YYYY-XXXXX [justification] [expiry-date]
-# Only add exceptions with thorough justification and regular review
-
-# Example (commented out):
-# CVE-2021-1234 - False positive, not in vulnerable code path - expires 2024-12-31
-# CVE-2022-5678 - Known issue, plan to patch in v2.0 - expires 2024-09-30
-
-# Note: This file is reviewed quarterly by security team
-# Last reviewed: 2024-09-24
+#
+# Format (one exception per line, `#` starts a comment):
+#   CVE-YYYY-NNNNN exp:YYYY-MM-DD  # justification, owner, tracking issue
+#
+# Rules (enforced by scripts/check_trivyignore_expiry.py in the Repo Guards CI job):
+#   - Every entry MUST carry an `exp:` date. Trivy stops honoring the entry
+#     after that date, so an exception can never outlive its review.
+#   - Every entry MUST have a justification in a comment on the same line or
+#     on the line directly above it.
+#   - An entry whose expiry date is before the CI run date fails the build.
+#     Renew it (with a fresh justification) or remove it.
+#
+# Last reviewed: 2026-12-18
+# Reviewed quarterly by the security team. Current state: no active exceptions.
+# The 2024 commented-out examples were removed because they had expired.
