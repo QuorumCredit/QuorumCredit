@@ -6,6 +6,7 @@ import { auditReportGenerator } from "../src/batch/auditReportGenerator.js";
 import { batchVerificationStore } from "../src/batch/batchVerificationStore.js";
 import { analyticsService } from "../src/credentials/analyticsService.js";
 import { tokenExpirationMonitor } from "../src/auth/tokenExpirationMonitor.js";
+import { issueToken } from "../src/auth/tokens.js";
 
 describe("parseBoundedInt (#2086)", () => {
   it("returns the fallback when the parameter is missing or blank", () => {
@@ -36,8 +37,12 @@ describe("parseBoundedInt (#2086)", () => {
   });
 });
 
-function fakeReq(url: string): IncomingMessage {
-  return { url, method: "GET", headers: { host: "internal" } } as unknown as IncomingMessage;
+function fakeReq(url: string, headers: Record<string, string> = {}): IncomingMessage {
+  return {
+    url,
+    method: "GET",
+    headers: { host: "internal", ...headers },
+  } as unknown as IncomingMessage;
 }
 
 function fakeRes() {
@@ -75,9 +80,16 @@ describe("routes apply bounded query parameters (#2086)", () => {
     expect(spy).toHaveBeenLastCalledWith(50);
   });
 
-  it("/auth/tokens/warnings/recent bounds limit", () => {
+  it("/auth/tokens/warnings/recent bounds limit", async () => {
     const spy = vi.spyOn(tokenExpirationMonitor, "getRecentWarnings").mockReturnValue([]);
-    handleHttpRequest(fakeReq("/auth/tokens/warnings/recent?limit=1e9"), fakeRes(), ctx);
+    const admin = issueToken("test-secret", "ops-admin", 60, undefined, undefined, "admin");
+    await handleHttpRequest(
+      fakeReq("/auth/tokens/warnings/recent?limit=1e9", {
+        authorization: `Bearer ${admin.token}`,
+      }),
+      fakeRes(),
+      ctx
+    );
     expect(spy).toHaveBeenLastCalledWith(200);
   });
 
