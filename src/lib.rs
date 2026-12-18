@@ -198,6 +198,8 @@ mod sbt_marketplace_ownership_test;
 mod sbt_privacy_modes_abi_test;
 #[cfg(test)]
 mod metadata_encryption_abi_test;
+#[cfg(test)]
+mod sbt_group_abi_test;
 mod weighted_stake_overflow_test;
 mod diversification_empty_history_test;
 mod loan_accrued_interest_overflow_test;
@@ -3564,6 +3566,49 @@ impl QuorumCreditContract {
         version: u32,
     ) -> Result<metadata_encryption::EncryptionKeyVersion, ContractError> {
         metadata_encryption::get_key_version_info(env, version)
+    }
+
+    // ── Issue #2260: group SBTs exposed through the contract ABI ──────────────
+
+    /// Create a group-owned SBT. `caller` must authorize and must be one of `owners`.
+    /// Returns the new group id.
+    pub fn create_group_sbt(
+        env: Env,
+        caller: Address,
+        owners: Vec<Address>,
+        metadata: Bytes,
+    ) -> Result<u64, ContractError> {
+        sbt_group::create_group_sbt(&env, caller, owners, metadata)
+    }
+
+    /// Open a proposal to add or remove `target` from a group. Only current owners
+    /// may propose. The proposer's approval is counted automatically. Returns the
+    /// proposal id.
+    pub fn propose_group_membership_change(
+        env: Env,
+        proposer: Address,
+        group_id: u64,
+        target: Address,
+        action: sbt_group::MembershipAction,
+    ) -> Result<u64, ContractError> {
+        sbt_group::propose_group_membership_change(&env, proposer, group_id, target, action)
+    }
+
+    /// Cast an owner's vote on a membership proposal. The change executes once
+    /// approvals reach a strict majority of current owners.
+    pub fn vote_group_membership(
+        env: Env,
+        voter: Address,
+        group_id: u64,
+        proposal_id: u64,
+        approve: bool,
+    ) -> Result<(), ContractError> {
+        sbt_group::vote_group_membership(&env, voter, group_id, proposal_id, approve)
+    }
+
+    /// Read a group SBT record.
+    pub fn get_group_sbt(env: Env, group_id: u64) -> Result<sbt_group::GroupSbt, ContractError> {
+        sbt_group::get_group_sbt(&env, group_id)
     }
 }
 
