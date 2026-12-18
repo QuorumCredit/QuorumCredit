@@ -32,3 +32,6 @@ jobs:
 
       - name: Audit gate fails closed on malformed allowlist (#2313)
         run: bash scripts/test_audit_gate.sh
+
+      - name: Reject unallowlisted true-fallbacks in shell steps (#2315)
+        run: python3 scripts/lint_or_true.py

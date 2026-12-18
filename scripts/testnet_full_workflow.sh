@@ -120,7 +120,7 @@ fund_account() {
     local addr="$1"
     if [ "$NETWORK" = "testnet" ] || [ "$NETWORK" = "futurenet" ]; then
         curl "${CURL_OPTS[@]}" -sf "https://friendbot.stellar.org?addr=$addr" > /dev/null || \
-        curl "${CURL_OPTS[@]}" -sf "https://friendbot-futurenet.stellar.org?addr=$addr" > /dev/null || true
+        curl "${CURL_OPTS[@]}" -sf "https://friendbot-futurenet.stellar.org?addr=$addr" > /dev/null || fail "friendbot funding failed for $addr"
         sleep 3
     fi
 }
@@ -321,7 +321,7 @@ stellar contract invoke \
 stellar contract invoke \
     --id "$CONTRACT_ID" --fn partial_repay \
     --network "$NETWORK" --source "$BORROWER_SECRET_KEY" \
-    -- --borrower "$BORROWER_ADDRESS" --payment "$PARTIAL_PAYMENT" > /dev/null 2>&1 || true
+    -- --borrower "$BORROWER_ADDRESS" --payment "$PARTIAL_PAYMENT" > /dev/null 2>&1 || fail "repay and partial_repay both failed"
 
 STATUS_AFTER_PARTIAL=$(invoke "$CONTRACT_ID" loan_status "$DEPLOYER_SECRET_KEY" -- --borrower "$BORROWER_ADDRESS")
 
@@ -399,7 +399,7 @@ stellar contract invoke \
     --id "$CONTRACT_ID" --fn vote_slash \
     --network "$NETWORK" --source "$VOUCHER_SECRET_KEY" \
     -- --voucher "$VOUCHER_ADDRESS" --borrower "$BORROWER2_ADDRESS" \
-    --approve true > /dev/null 2>&1 || true
+    --approve true > /dev/null 2>&1 || fail "vote_slash failed for voucher"
 
 # Attempt execute_slash_vote if quorum reached.
 stellar contract invoke \
@@ -409,7 +409,7 @@ stellar contract invoke \
 stellar contract invoke \
     --id "$CONTRACT_ID" --fn slash \
     --network "$NETWORK" --source "$ADMIN_ADDRESS" \
-    -- --borrower "$BORROWER2_ADDRESS" > /dev/null 2>&1 || true
+    -- --borrower "$BORROWER2_ADDRESS" > /dev/null 2>&1 || echo "  [SKIP] slash not executed (quorum not reached or slash unavailable)"
 
 SLASH_TREASURY_AFTER=$(invoke "$CONTRACT_ID" get_slash_treasury "$DEPLOYER_SECRET_KEY" || echo "0")
 LOAN2_STATUS_AFTER=$(invoke "$CONTRACT_ID" loan_status "$DEPLOYER_SECRET_KEY" -- --borrower "$BORROWER2_ADDRESS")
@@ -437,7 +437,7 @@ info "Phase 9: Protocol Fee Verification"
 stellar contract invoke \
     --id "$CONTRACT_ID" --fn set_protocol_fee \
     --network "$NETWORK" --source "$ADMIN_ADDRESS" \
-    -- --admin_signers "[\"$ADMIN_ADDRESS\"]" --fee_bps 100 > /dev/null 2>&1 || true
+    -- --admin_signers "[\"$ADMIN_ADDRESS\"]" --fee_bps 100 > /dev/null 2>&1 || echo "  [SKIP] set_protocol_fee not available in this build"
 
 FEE_TREASURY=$(invoke "$CONTRACT_ID" get_fee_treasury "$DEPLOYER_SECRET_KEY" || echo "0")
 CONFIG_AFTER=$(stellar contract invoke \
@@ -594,13 +594,13 @@ if [ -n "$PROP_ID" ]; then
         --id "$CONTRACT_ID" --fn vote_on_proposal \
         --network "$NETWORK" --source "$ADMIN_ADDRESS" \
         -- --voter "$ADMIN_ADDRESS" --proposal_id "$PROP_ID" \
-        --approve true > /dev/null 2>&1 || true
+        --approve true > /dev/null 2>&1 || fail "admin vote on proposal failed"
 
     # Execute if quorum reached.
     stellar contract invoke \
         --id "$CONTRACT_ID" --fn execute_proposal \
         --network "$NETWORK" --source "$ADMIN_ADDRESS" \
-        -- --proposal_id "$PROP_ID" > /dev/null 2>&1 || true
+        -- --proposal_id "$PROP_ID" > /dev/null 2>&1 || echo "  [SKIP] execute_proposal skipped (quorum not reached)"
 
     NEW_CONFIG=$(stellar contract invoke \
         --id "$CONTRACT_ID" --fn get_config \
