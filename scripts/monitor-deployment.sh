@@ -6,6 +6,9 @@
 
 set -euo pipefail
 
+# shellcheck source=lib/curl-opts.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/curl-opts.sh"
+
 COMPONENT="${1:-}"
 ENVIRONMENT="${2:-staging}"
 DURATION_SECONDS="${3:-300}"

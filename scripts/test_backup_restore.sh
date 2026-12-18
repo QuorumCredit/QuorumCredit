@@ -568,7 +568,7 @@ echo "$RESULT_JSON" >> "$BACKUP_TEST_HISTORY"
 # ── Coverage / success-rate summary over recorded history ────────────────────
 
 TOTAL_RUNS=$(wc -l < "$BACKUP_TEST_HISTORY" | tr -d ' ')
-PASS_RUNS=$(grep -c '"status":"pass"' "$BACKUP_TEST_HISTORY" || true)
+PASS_RUNS=$(grep -c '"status":"pass"' "$BACKUP_TEST_HISTORY" || [ $? -eq 1 ])  # zero matches is valid; other grep errors fail
 SUCCESS_RATE=$(awk -v p="$PASS_RUNS" -v t="$TOTAL_RUNS" 'BEGIN { printf "%.1f", (t > 0 ? (p / t * 100) : 0) }')
 
 echo ""
