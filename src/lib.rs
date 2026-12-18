@@ -262,6 +262,8 @@ mod features_test;
 #[cfg(test)]
 mod issue_2064_leave_pool_test;
 #[cfg(test)]
+mod issue_2281_collateral_pool_abi_test;
+#[cfg(test)]
 mod issue_2065_fee_discount_test;
 #[cfg(test)]
 mod issue_2066_decay_test;
@@ -1806,6 +1808,71 @@ impl QuorumCreditContract {
 
     pub fn get_remaining_attempts(env: Env, holder: Address) -> u32 {
         credential_rate_limit::get_available_attempts(&env, &holder)
+    }
+
+    // ── Collateral pools (Issue #2281) ───────────────────────────────────────
+    // Previously the `collateral_pool` module was compiled but had no ABI
+    // wrappers, so pools could be configured in storage but never joined or read.
+
+    /// Create a cross-collateral pool seeded with the creator's initial stake.
+    pub fn create_pool(
+        env: Env,
+        creator: Address,
+        token: Address,
+        initial_stake: i128,
+    ) -> Result<u64, ContractError> {
+        collateral_pool::create_pool(env, creator, token, initial_stake)
+    }
+
+    /// Join an inactive collateral pool with a native-chain stake.
+    pub fn join_pool(
+        env: Env,
+        voucher: Address,
+        pool_id: u64,
+        stake: i128,
+    ) -> Result<(), ContractError> {
+        collateral_pool::join_pool(env, voucher, pool_id, stake)
+    }
+
+    /// Join an inactive collateral pool from another chain (bridge-validated).
+    pub fn join_pool_cross_chain(
+        env: Env,
+        voucher: Address,
+        pool_id: u64,
+        stake: i128,
+        chain_id: u32,
+    ) -> Result<(), ContractError> {
+        collateral_pool::join_pool_cross_chain(env, voucher, pool_id, stake, chain_id)
+    }
+
+    /// Leave an inactive collateral pool, withdrawing the caller's stake.
+    pub fn leave_pool(env: Env, voucher: Address, pool_id: u64) -> Result<(), ContractError> {
+        collateral_pool::leave_pool(env, voucher, pool_id)
+    }
+
+    /// Admin-approved assignment of a borrower to a collateral pool.
+    pub fn assign_pool_to_borrower(
+        env: Env,
+        admin_signers: Vec<Address>,
+        pool_id: u64,
+        borrower: Address,
+    ) -> Result<(), ContractError> {
+        collateral_pool::assign_pool_to_borrower(env, admin_signers, pool_id, borrower)
+    }
+
+    /// Read a collateral pool record.
+    pub fn get_pool(env: Env, pool_id: u64) -> Result<CollateralPool, ContractError> {
+        collateral_pool::get_pool(env, pool_id)
+    }
+
+    /// Total native-chain stake held in a collateral pool.
+    pub fn get_pool_total_stake(env: Env, pool_id: u64) -> Result<i128, ContractError> {
+        collateral_pool::get_pool_total_stake(env, pool_id)
+    }
+
+    /// Total stake contributed to a pool from a specific chain.
+    pub fn get_pool_chain_stake(env: Env, pool_id: u64, chain_id: u32) -> Result<i128, ContractError> {
+        collateral_pool::get_pool_chain_stake(env, pool_id, chain_id)
     }
 
     // ── Loan Priority / Subordination (senior-junior debt structures) ────────
