@@ -52,7 +52,7 @@ fn open_loan(s: &Setup, borrower: &Address) {
     let voucher = Address::generate(&s.env);
     StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
     s.client
-        .vouch(&voucher, borrower, &10_000_000, &s.token, &None);
+        .vouch(&voucher, borrower, &10_000_000, &s.token);
     s.client.request_loan(
         borrower,
         &5_000_000,

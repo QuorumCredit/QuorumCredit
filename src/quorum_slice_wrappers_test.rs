@@ -43,7 +43,7 @@ fn implement_slice_migration_protocol_wrapper_records_new_slice() {
     let old_slice = Address::generate(&env);
     let new_slice = Address::generate(&env);
 
-    client.implement_slice_migration_protocol(&vec![&env, admin], &borrower, &old_slice, &new_slice);
+    client.implement_slice_migration(&vec![&env, admin], &borrower, &old_slice, &new_slice);
 
     assert_eq!(client.get_credential_current_slice(&borrower), Some(new_slice));
 }
@@ -88,7 +88,7 @@ fn enable_dynamic_rebalancing_wrapper_enables_slice() {
     let (contract_id, admin) = initialized(&env);
     let client = QuorumCreditContractClient::new(&env, &contract_id);
     let slice_id = Address::generate(&env);
-    let params = Bytes::new(&env, &[1, 2, 3]);
+    let params = Bytes::new(&env);
 
     client.enable_dynamic_rebalancing(&slice_id, &vec![&env, admin], &params);
 
@@ -101,7 +101,7 @@ fn disable_dynamic_rebalancing_wrapper_disables_slice() {
     let (contract_id, admin) = initialized(&env);
     let client = QuorumCreditContractClient::new(&env, &contract_id);
     let slice_id = Address::generate(&env);
-    let params = Bytes::new(&env, &[1, 2, 3]);
+    let params = Bytes::new(&env);
     let signers = vec![&env, admin];
 
     client.enable_dynamic_rebalancing(&slice_id, &signers, &params);
@@ -116,7 +116,7 @@ fn execute_rebalancing_wrapper_increments_event_count() {
     let (contract_id, admin) = initialized(&env);
     let client = QuorumCreditContractClient::new(&env, &contract_id);
     let slice_id = Address::generate(&env);
-    let params = Bytes::new(&env, &[1, 2, 3]);
+    let params = Bytes::new(&env);
     let signers = vec![&env, admin];
 
     client.enable_dynamic_rebalancing(&slice_id, &signers, &params);

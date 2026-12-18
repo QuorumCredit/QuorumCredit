@@ -1098,13 +1098,14 @@ mod tests {
         let attestor = Address::generate(&env);
         let spec = soroban_sdk::Bytes::from_slice(&env, &[1u8, 2, 3, 4]);
 
-        client.register_attestor(&attestor, &spec);
+        env.as_contract(&contract_id, || {
+            register_attestor(env.clone(), attestor.clone(), spec.clone()).unwrap();
+        });
 
-        let stored = crate::attestor_specialization::get_attestor_specialization(
-            &env,
-            &attestor,
-        );
-        assert_eq!(stored, Some(spec));
+        let stored = env.as_contract(&contract_id, || {
+            crate::attestor_specialization::get_attestor_specialization(&env, &attestor)
+        });
+        assert_eq!(stored.map(|s| s.details), Some(spec));
     }
 
     #[test]
@@ -1140,7 +1141,7 @@ mod tests {
         StellarAssetClient::new(env, token).mint(voucher, &stake);
         QuorumCreditContractClient::new(env, contract_id)
             .vouch(voucher, borrower, &stake, token)
-            .unwrap();
+            ;
     }
 
     fn rotate(
@@ -2179,7 +2180,7 @@ pub fn compute_and_store_merkle_root(env: Env, borrower: Address) -> Result<soro
         return Err(ContractError::NoVouchesForBorrower);
     }
 
-    if vouches.len() > crate::merkle_tree::MAX_VOUCH_SET_SIZE as usize {
+    if vouches.len() > crate::merkle_tree::MAX_VOUCH_SET_SIZE as u32 {
         return Err(ContractError::InvalidAmount);
     }
 
@@ -2373,9 +2374,12 @@ pub fn register_attestor(
 
     crate::attestor_specialization::register_attestor_specialization(
         &env,
-        &attestor,
-        &spec,
-    );
+        attestor.clone(),
+        crate::attestor_specialization::AttestorSpecialization {
+            credential_type: soroban_sdk::Bytes::new(&env),
+            details: spec.clone(),
+        },
+    )?;
 
     env.events().publish(
         (symbol_short!("att"), symbol_short!("spec")),

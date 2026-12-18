@@ -312,22 +312,11 @@ fn generate_random_nonce(env: &Env) -> Result<Bytes, ContractError> {
     let sequence = env.ledger().sequence();
     let timestamp = env.ledger().timestamp();
 
-    // Create 12-byte nonce from ledger data
-    let mut nonce_bytes = Vec::<u8>::new(env);
+    // Create 12-byte nonce from ledger data: 4 sequence bytes + 8 timestamp bytes
+    let mut nonce_bytes = Bytes::from_array(env, &sequence.to_le_bytes());
+    nonce_bytes.extend_from_array(&timestamp.to_le_bytes());
 
-    // Add sequence bytes (4 bytes)
-    let seq_bytes = sequence.to_le_bytes();
-    for b in seq_bytes.iter() {
-        nonce_bytes.push_back(*b);
-    }
-
-    // Add timestamp bytes (8 bytes)
-    let time_bytes = timestamp.to_le_bytes();
-    for b in time_bytes.iter() {
-        nonce_bytes.push_back(*b);
-    }
-
-    Ok(Bytes::from_slice(env, &nonce_bytes))
+    Ok(nonce_bytes)
 }
 
 /// Helper: AES-256-GCM encryption.
@@ -346,24 +335,16 @@ fn aes256_gcm_encrypt(
     // soroban_sdk::crypto::crypto_keccak256 or AES implementation
     //
     // For now, return placeholder with correct structure
-    let plaintext_bytes = plaintext.as_bytes();
-
     // Simulate encryption (in production, use real AES-256-GCM)
-    let mut ciphertext = Vec::<u8>::new(env);
-    for b in plaintext_bytes.iter() {
-        ciphertext.push_back(*b ^ 0xAA); // XOR with 0xAA as placeholder
+    let mut ciphertext = Bytes::new(env);
+    for b in plaintext.to_bytes().iter() {
+        ciphertext.push_back(b ^ 0xAA); // XOR with 0xAA as placeholder
     }
 
     // Generate auth tag (16 bytes for GCM)
-    let mut auth_tag = Vec::<u8>::new(env);
-    for _ in 0..16 {
-        auth_tag.push_back(0x42); // Placeholder
-    }
+    let auth_tag = Bytes::from_array(env, &[0x42; 16]); // Placeholder
 
-    Ok((
-        Bytes::from_slice(env, &ciphertext),
-        Bytes::from_slice(env, &auth_tag),
-    ))
+    Ok((ciphertext, auth_tag))
 }
 
 /// Helper: AES-256-GCM decryption with authentication.
@@ -381,13 +362,12 @@ fn aes256_gcm_decrypt(
     }
 
     // In production, use real AES-256-GCM decryption
-    let mut plaintext = Vec::<u8>::new(env);
+    let mut plaintext = Bytes::new(env);
     for b in ciphertext.iter() {
-        plaintext.push_back(*b ^ 0xAA); // Reverse the XOR from encryption
+        plaintext.push_back(b ^ 0xAA); // Reverse the XOR from encryption
     }
 
-    // Convert to string
-    SorobanString::from_slice(env, &plaintext).or(Err(ContractError::InvalidInput))
+    Ok(SorobanString::from(plaintext))
 }
 
 #[cfg(test)]

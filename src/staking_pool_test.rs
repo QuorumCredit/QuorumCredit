@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use soroban_sdk::testutils::Ledger as _;
 use crate::types::{DataKey, StakingPool};
 use crate::{ContractError, QuorumCreditContract, QuorumCreditContractClient};
 use soroban_sdk::{

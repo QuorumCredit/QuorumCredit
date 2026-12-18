@@ -142,7 +142,7 @@ mod token_transfer_tests {
     use crate::liquidity_farming;
     use crate::{QuorumCreditContract, QuorumCreditContractClient};
     use soroban_sdk::{
-        testutils::Address as _,
+        testutils::{Address as _, Ledger as _},
         token::{Client as TokenClient, StellarAssetClient},
         Address, Env, Vec,
     };

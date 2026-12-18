@@ -74,8 +74,6 @@ pub fn get_borrower_profile(
     };
 
     // Build "bio|sector|region" as a single Soroban String.
-    // Soroban strings don't support direct concatenation in a loop, so we
-    // construct the result by composing fixed separators.
     let pipe = SorobanString::from_str(env, "|");
 
     // sector segment
@@ -89,12 +87,14 @@ pub fn get_borrower_profile(
         None => SorobanString::from_str(env, ""),
     };
 
-    // Concatenate: bio + "|" + sector + "|" + region
-    // Soroban String::concat chains two strings. We use it three times.
-    let part1 = profile.bio.concat(pipe.clone());
-    let part2 = part1.concat(sector_seg);
-    let part3 = part2.concat(pipe);
-    let result = part3.concat(region_seg);
+    // Concatenate bio + "|" + sector + "|" + region. Soroban Strings have no
+    // concatenation, so join their bytes and convert back.
+    let mut joined = profile.bio.to_bytes();
+    joined.append(&pipe.to_bytes());
+    joined.append(&sector_seg.to_bytes());
+    joined.append(&pipe.to_bytes());
+    joined.append(&region_seg.to_bytes());
+    let result = SorobanString::from(joined);
 
     Ok(result)
 }

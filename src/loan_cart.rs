@@ -29,7 +29,7 @@ pub enum CartKey {
 
 /// A single staged loan request within a borrower's cart.
 #[contracttype]
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CartItem {
     pub amount: i128,
     /// Requested loan tenure, in seconds.
@@ -39,7 +39,7 @@ pub struct CartItem {
 
 /// A borrower's in-progress batch of staged loan requests.
 #[contracttype]
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LoanCart {
     pub borrower: Address,
     pub items: Vec<CartItem>,

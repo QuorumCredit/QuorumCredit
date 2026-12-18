@@ -31,7 +31,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-WASM_PATH="$PROJECT_ROOT/target/wasm32-unknown-unknown/release/quorum_credit.wasm"
+WASM_PATH="$PROJECT_ROOT/target/wasm32v1-none/release/quorum_credit.wasm"
 
 # ── Load .env if present ───────────────────────────────────────────────────────
 
@@ -108,9 +108,9 @@ if ! command -v stellar &>/dev/null; then
     exit 1
 fi
 
-if ! rustup target list --installed | grep -q "wasm32-unknown-unknown"; then
-    echo "Error: wasm32-unknown-unknown target not installed." >&2
-    echo "Run: rustup target add wasm32-unknown-unknown" >&2
+if ! rustup target list --installed | grep -q "wasm32v1-none"; then
+    echo "Error: wasm32v1-none target not installed." >&2
+    echo "Run: rustup target add wasm32v1-none" >&2
     exit 1
 fi
 
@@ -118,7 +118,7 @@ fi
 
 echo ""
 echo "Step 1/2 — Building WASM..."
-(cd "$PROJECT_ROOT" && cargo build --target wasm32-unknown-unknown --release --quiet)
+(cd "$PROJECT_ROOT" && cargo build --target wasm32v1-none --release --quiet)
 
 if [ ! -f "$WASM_PATH" ]; then
     echo "Error: WASM artifact not found at $WASM_PATH after build." >&2

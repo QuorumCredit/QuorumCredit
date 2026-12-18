@@ -685,7 +685,7 @@ EmergencyBypassNotAuthorised = 131,
     AppealAlreadyPending = 187,
     // ── Issue #1238: Staking Pool ─────────────────────────────────────────────
     /// No staking pool found for the given pool_id.
-    StakingPoolNotFound = 187,
+    StakingPoolNotFound = 271,
     /// Operation requires an Active staking pool, but the pool is Draining or Closed.
     StakingPoolNotActive = 188,
     // ── Issue #1247: Referral Rewards ─────────────────────────────────────────
@@ -760,7 +760,7 @@ EmergencyBypassNotAuthorised = 131,
     // ── Issue #10: Refinance chain limits ────────────────────────────────────
     /// The borrower has reached the maximum number of refinances allowed in a
     /// single loan chain (`max_refinances_per_loan_chain`).
-    RefinanceLimitExceeded = 221,
+    RefinanceLimitExceeded = 272,
     /// A refinance was attempted before the minimum cooldown period between
     /// consecutive refinances has elapsed.
     RefinanceCooldownActive = 222,
@@ -843,7 +843,7 @@ EmergencyBypassNotAuthorised = 131,
     /// Issue #1907: a monotonic ID counter would overflow u64 on increment.
     CounterOverflow = 251,
     /// Issue #2071: SBT stake claimed before its `unlocks_at` time (distinct from LoanPastDeadline).
-    StakeNotUnlocked = 266,
+    StakeNotUnlocked = 273,
     // ── Issue #1631 / #1929: Credential Field-Level Permissions ──────────────
     /// An invalid field permission value (must be 0-3) was supplied.
     InvalidPermission = 252,
@@ -880,5 +880,27 @@ EmergencyBypassNotAuthorised = 131,
     /// Rate-limit refill window is outside the allowed range.
     InvalidRateLimitWindow = 265,
     /// Entry point is not yet implemented; the feature is scaffolded but not built.
-    NotImplemented = 270,
+    NotImplemented = 274,
+    // ── Codes restored after being dropped from this enum ──
+    BondAlreadyActive = 275,
+    BridgeAttestationRequired = 276,
+    CircuitBreakerNotAcknowledged = 277,
+    ClaimAlreadyFiled = 278,
+    ClaimNotFound = 279,
+    CommitmentAlreadyRevealed = 280,
+    CommitmentMismatch = 281,
+    CommitmentNotFound = 282,
+    InvalidClaimStatus = 283,
+    InvalidInput = 284,
+    InvalidParameters = 285,
+    LoanNotFound = 286,
+    NoRefundAvailable = 287,
+    ProductNotFound = 288,
+    ProviderInactive = 289,
+    ProviderNotFound = 290,
+    QuoteAlreadyAccepted = 291,
+    QuoteNotAccepted = 292,
+    QuoteNotFound = 293,
+    FlashLoanCallbackNotAllowlisted = 294,
+    FlashLoanCooldownActive = 295,
 }

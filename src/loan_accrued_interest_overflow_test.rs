@@ -51,7 +51,7 @@ mod loan_accrued_interest_overflow_tests {
         let borrower = Address::generate(&s.env);
         let voucher = Address::generate(&s.env);
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &1_000_000);
-        s.client.vouch(&voucher, &borrower, &1_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &1_000_000, &s.token);
         StellarAssetClient::new(&s.env, &s.token).mint(&borrower, &1_000_000);
 
         s.client.request_loan(

@@ -93,7 +93,7 @@ fn vouch_with_sector_stores_sector_label() {
     let sector = String::from_str(&env, "real-estate");
     client
         .vouch_with_sector(&voucher, &borrower, &stake, &token, &sector)
-        .unwrap();
+        ;
 
     // Verify the vouch exists.
     assert!(client.vouch_exists(&voucher, &borrower));

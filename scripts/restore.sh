@@ -416,7 +416,7 @@ run_scenario_5() {
     NEW_WASM_HASH="${NEW_WASM_HASH:-<NEW_WASM_HASH>}"
 
     echo "Step 1 — Build new WASM:"
-    run_or_print cargo build --target wasm32-unknown-unknown --release \
+    run_or_print cargo build --target wasm32v1-none --release \
         --manifest-path "$PROJECT_ROOT/QuorumCredit/Cargo.toml"
 
     echo ""
@@ -430,7 +430,7 @@ run_scenario_5() {
     echo ""
     echo "Step 4 — Upload new WASM and capture hash:"
     run_or_print stellar contract install \
-        --wasm "$PROJECT_ROOT/target/wasm32-unknown-unknown/release/quorum_credit.wasm" \
+        --wasm "$PROJECT_ROOT/target/wasm32v1-none/release/quorum_credit.wasm" \
         --source "$ADMIN_KEY" \
         --network "$NETWORK"
 

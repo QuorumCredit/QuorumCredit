@@ -20,11 +20,12 @@ use soroban_sdk::{contracttype, Address, Env, String, Vec};
 pub struct AttestorPair {
     pub attestor_a: Address,
     pub attestor_b: Address,
-    pub concordance: f32,
+    /// Agreement rate in basis points (10_000 = 100%).
+    pub concordance: u32,
 }
 
-/// High concordance threshold indicating suspicious collusion (0.85 = 85% agreement).
-pub const COLLUSION_THRESHOLD: f32 = 0.85;
+/// High concordance threshold indicating suspicious collusion (8500 bps = 85% agreement).
+pub const COLLUSION_THRESHOLD: u32 = 8_500;
 
 /// Records consensus patterns between attestor pairs.
 #[contracttype]
@@ -33,7 +34,7 @@ pub struct ConcordanceRecord {
     pub attestor_a: Address,
     pub attestor_b: Address,
     /// Agreement percentage (0.0 to 1.0).
-    pub concordance_score: f32,
+    pub concordance_score: u32,
     /// Number of observations contributing to this score.
     pub observation_count: u32,
     /// Timestamp of last update in seconds.
@@ -99,7 +100,7 @@ fn get_attestor_concordance(
     env: &Env,
     attestor_a: &Address,
     attestor_b: &Address,
-) -> Result<f32, ContractError> {
+) -> Result<u32, ContractError> {
     let record: Option<ConcordanceRecord> = env
         .storage()
         .persistent()
@@ -107,7 +108,7 @@ fn get_attestor_concordance(
 
     match record {
         Some(r) => Ok(r.concordance_score),
-        None => Ok(0.0),
+        None => Ok(0),
     }
 }
 
@@ -116,7 +117,7 @@ fn record_collusion_alert(
     env: &Env,
     attestor_a: &Address,
     attestor_b: &Address,
-    concordance: f32,
+    concordance: u32,
 ) -> Result<(), ContractError> {
     let ledger = env.ledger().sequence();
     let timestamp = env.ledger().timestamp();
@@ -364,7 +365,7 @@ pub fn record_slice_performance(
     // Keep only recent history (last 100 observations)
     if history.len() > 100 {
         let start_idx = history.len() - 100;
-        let trimmed: Vec<SlicePerformanceRecord> = history.iter().skip(start_idx).collect();
+        let trimmed: Vec<SlicePerformanceRecord> = history.slice(start_idx..);
         history = trimmed;
     }
 
@@ -454,7 +455,7 @@ pub fn calculate_geographic_diversity(
             // Add country if not already present
             let mut country_found = false;
             for c in countries.iter() {
-                if c == &loc.country_code {
+                if c == loc.country_code {
                     country_found = true;
                     break;
                 }
@@ -466,7 +467,7 @@ pub fn calculate_geographic_diversity(
             // Add region if not already present
             let mut region_found = false;
             for r in regions.iter() {
-                if r == &loc.region {
+                if r == loc.region {
                     region_found = true;
                     break;
                 }

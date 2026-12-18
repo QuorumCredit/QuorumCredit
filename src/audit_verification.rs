@@ -72,11 +72,6 @@ fn verify_audit_entry(event: &VouchAuditEvent) -> bool {
     if event.timestamp == 0 {
         return false;
     }
-    // `operation` is a typed enum (Created/Increased/Decreased/Withdrawn/...),
-    // so it is always "recognized" by construction — the check here exists so
-    // future variants added without a corresponding audit call are still
-    // caught by `is_complete` being driven off real entries, not assumed ones.
-    let _ = &event.operation;
     true
 }
 
@@ -86,9 +81,8 @@ fn verify_audit_entry(event: &VouchAuditEvent) -> bool {
 /// verification calls.
 fn fingerprint_events(events: &Vec<VouchAuditEvent>) -> u64 {
     let mut acc: u64 = 1469598103934665603; // FNV offset basis
-    for e in events.iter() {
-        let mixed = e
-            .event_id
+    for (i, e) in events.iter().enumerate() {
+        let mixed = (i as u64)
             .wrapping_mul(1099511628211)
             .wrapping_add(e.timestamp)
             .wrapping_add(e.amount as u64);
@@ -106,27 +100,22 @@ pub fn verify_audit_log_completeness(
     voucher: Address,
     token: Address,
 ) -> Result<AuditVerificationReport, ContractError> {
-    let trail = audit::get_vouch_audit_trail(env.clone(), borrower, voucher, token)?;
+    let trail = audit::get_vouch_audit_trail_events(&env, &borrower, &voucher, &token);
 
-    let mut sequence_gaps: Vec<u64> = Vec::new(&env);
+    // Events carry no explicit ids, so entries are identified by their position
+    // and there is no id sequence that could contain gaps.
+    let sequence_gaps: Vec<u64> = Vec::new(&env);
     let mut incomplete_entries: Vec<u64> = Vec::new(&env);
     let mut timestamp_violations: u32 = 0;
-    let mut last_event_id: u64 = 0;
     let mut last_timestamp: u64 = 0;
 
-    for (i, event) in trail.events.iter().enumerate() {
-        if i > 0 {
-            if event.event_id != last_event_id + 1 {
-                sequence_gaps.push_back(event.event_id);
-            }
-            if event.timestamp < last_timestamp {
-                timestamp_violations += 1;
-            }
+    for (i, event) in trail.iter().enumerate() {
+        if event.timestamp < last_timestamp {
+            timestamp_violations += 1;
         }
-        if !verify_audit_entry(&event) || (event.actor.is_none() && event.reason.is_none()) {
-            incomplete_entries.push_back(event.event_id);
+        if !verify_audit_entry(&event) {
+            incomplete_entries.push_back(i as u64);
         }
-        last_event_id = event.event_id;
         last_timestamp = event.timestamp;
     }
 
@@ -135,7 +124,7 @@ pub fn verify_audit_log_completeness(
         && incomplete_entries.is_empty();
 
     Ok(AuditVerificationReport {
-        total_events: trail.events.len(),
+        total_events: trail.len(),
         sequence_gaps,
         timestamp_violations,
         incomplete_entries,
@@ -152,16 +141,11 @@ pub fn snapshot_audit_checksum(
     voucher: Address,
     token: Address,
 ) -> Result<AuditChecksumRecord, ContractError> {
-    let trail = audit::get_vouch_audit_trail(
-        env.clone(),
-        borrower.clone(),
-        voucher.clone(),
-        token.clone(),
-    )?;
+    let trail = audit::get_vouch_audit_trail_events(&env, &borrower, &voucher, &token);
 
     let record = AuditChecksumRecord {
-        event_count: trail.events.len(),
-        checksum: fingerprint_events(&trail.events),
+        event_count: trail.len(),
+        checksum: fingerprint_events(&trail),
         recorded_at: env.ledger().timestamp(),
     };
 
@@ -190,9 +174,9 @@ pub fn verify_audit_immutability(
         .get(&key)
         .ok_or(ContractError::InvalidAmount)?;
 
-    let trail = audit::get_vouch_audit_trail(env.clone(), borrower, voucher, token)?;
+    let trail = audit::get_vouch_audit_trail_events(&env, &borrower, &voucher, &token);
 
-    if trail.events.len() < snapshot.event_count {
+    if trail.len() < snapshot.event_count {
         // Events disappeared — trail was mutated or truncated.
         return Ok(false);
     }
@@ -201,7 +185,7 @@ pub fn verify_audit_immutability(
     // appended after the snapshot are expected and don't count as tampering.
     let mut prefix: Vec<VouchAuditEvent> = Vec::new(&env);
     for i in 0..snapshot.event_count {
-        if let Some(e) = trail.events.get(i) {
+        if let Some(e) = trail.get(i) {
             prefix.push_back(e.clone());
         }
     }
@@ -216,8 +200,8 @@ pub fn verify_audit_immutability(
 pub fn is_state_changing_operation(op: &VouchAuditEventType) -> bool {
     match op {
         VouchAuditEventType::Created
-        | VouchAuditEventType::Increased
-        | VouchAuditEventType::Decreased
+        | VouchAuditEventType::StakeIncreased
+        | VouchAuditEventType::StakeDecreased
         | VouchAuditEventType::Withdrawn => true,
     }
 }

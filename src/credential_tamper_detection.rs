@@ -175,7 +175,7 @@ pub fn verify_metadata_integrity(
 
 /// Compute metadata hash for integrity checking
 fn compute_metadata_hash(env: &Env, metadata: &String) -> BytesN<32> {
-    env.crypto().sha256(&metadata.to_bytes(env))
+    env.crypto().sha256(&metadata.to_bytes()).into()
 }
 
 /// Get metadata version history page

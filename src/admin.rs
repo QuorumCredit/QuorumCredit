@@ -2663,7 +2663,7 @@ pub fn backfill_payment_history(
     env: Env,
     admin_signers: Vec<Address>,
     loan_id: u64,
-    payment_records: crate::types::Vec<crate::types::PaymentRecord>,
+    payment_records: soroban_sdk::Vec<crate::types::PaymentRecord>,
 ) -> Result<(), ContractError> {
     require_admin_approval(&env, &admin_signers);
 
@@ -2695,11 +2695,11 @@ pub fn backfill_payment_history(
 
     // Write the records, appending to any existing history so the function is
     // safe to call multiple times (e.g. when backfilling in chunks).
-    let mut history: crate::types::Vec<crate::types::PaymentRecord> = env
+    let mut history: soroban_sdk::Vec<crate::types::PaymentRecord> = env
         .storage()
         .persistent()
         .get(&DataKey::PaymentHistory(loan_id))
-        .unwrap_or_else(|| crate::types::Vec::new(&env));
+        .unwrap_or_else(|| soroban_sdk::Vec::new(&env));
 
     for record in payment_records.iter() {
         history.push_back(record);
