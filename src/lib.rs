@@ -5551,6 +5551,27 @@ impl QuorumCreditContract {
 #[cfg(test)]
 mod sbt_attribute_abi_test;
 
+// ── Issue #2262: SBT reputation history reachable through the contract ABI ───
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2262 — Decay-adjusted reputation score for an SBT holder (floored at 0).
+    pub fn get_holder_reputation(env: Env, holder: Address) -> i64 {
+        sbt_reputation::get_holder_reputation(&env, holder)
+    }
+
+    /// Issue #2262 — Bounded reputation history for an SBT holder, oldest first.
+    pub fn get_reputation_history(
+        env: Env,
+        holder: Address,
+    ) -> Vec<sbt_reputation::ReputationHistoryEntry> {
+        sbt_reputation::get_reputation_history(&env, holder)
+    }
+}
+
+#[cfg(test)]
+mod sbt_reputation_abi_test;
+
 // Issue #2008: property-based and invariant test files were never compiled, so
 // `cargo test` and the invariants CI workflow silently skipped them.
 #[cfg(test)]

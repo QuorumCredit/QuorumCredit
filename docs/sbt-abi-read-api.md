@@ -37,7 +37,26 @@ Rules:
 
 ## Reputation (issue #2262)
 
-_Section added in a later commit on this branch._
+Module: `src/sbt_reputation.rs`
+
+| Entry point | Returns |
+| --- | --- |
+| `get_holder_reputation(holder)` | `i64` — decay-adjusted score, floored at 0 |
+| `get_reputation_history(holder)` | `Vec<ReputationHistoryEntry>` |
+
+`ReputationHistoryEntry` (one entry per score update, oldest first):
+
+- `timestamp` — ledger timestamp of the update.
+- `score` — the holder's score after the delta was applied.
+- `delta` — the signed change that caused this entry (positive = reward, negative = penalty).
+
+Rules:
+
+- Updates (`update_holder_reputation`) require admin-threshold approval and are not
+  exposed through the ABI. A single delta is capped at ±1000.
+- History is bounded to the most recent 50 entries (oldest dropped first).
+- Passive decay is applied at read time; it is not written to history. A holder
+  with no record has score 0 and an empty history.
 
 ## Lineage (issue #2263)
 
