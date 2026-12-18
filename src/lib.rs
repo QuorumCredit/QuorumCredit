@@ -5153,6 +5153,11 @@ impl QuorumCreditContract {
         referral::claim_pending_referral_reward(env, referrer, token)
     }
 
+    /// Read a provider record (Issue #2277).
+    pub fn ins_get_provider(env: Env, provider_id: u64) -> Option<InsuranceProvider> {
+        insurance_marketplace::get_provider(env, provider_id)
+    }
+
     /// Read a product record.
     pub fn ins_get_product(env: Env, product_id: u64) -> Option<InsuranceProduct> {
         insurance_marketplace::get_product(env, product_id)
