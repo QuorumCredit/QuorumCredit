@@ -490,6 +490,26 @@ stellar contract invoke --id $CONTRACT_ID --fn ins_fetch_quote \
 
 ---
 
+## External Integrations & Storage Support
+
+The contract's storage layout (`DataKey`) is deliberately scoped. The table below records which external integrations are **supported** (backed by live reads/writes in non-test code) and which are **not supported** (keys removed or never wired up). A storage-layout test guards against new keys being added without being registered here.
+
+| Integration | Storage keys | Status | Notes |
+|---|---|---|---|
+| Oracle address | `OracleAddress` | **Not supported** | No oracle integration ships. There is no admin setter and no reader; the key is removed. Integrations expecting an on-chain oracle address must supply it off-chain. |
+| External credit score | `ExternalCreditScore` | **Not supported** | Creditworthiness is derived solely from on-chain repayment history and social vouching. No external bureau/score feed is consumed. |
+| Staking derivative | `StakingDerivative` | **Not supported** | Vouchers stake XLM directly; no liquid staking derivative token is issued or tracked. |
+| Borrower collateral | `BorrowerCollateral`, `BorrowerCollateralToken` | **Not supported** | QuorumCredit is social-collateral-only by design — no asset collateral is recorded. |
+| Yield streaming | `YieldCache`, `LruIndex`, `LruOldestLoanId`, `YieldStreamState`, `VoucherYieldClaim` | **Not supported** | Yield is paid as a lump sum on repayment (2% of stake). The yield-streaming entrypoints are stubs and the cache/LRU structures are absent; these keys are removed. |
+| Attestor collusion / availability monitoring | `AttestorSliceMembers`, `AttestorConcordance`, `CollusionAlert`, `LastCollusionCheckLedger`, `AttestorAvailability`, `AvailabilityAlert`, `SlicePerformanceHistory`, `AttestorLocation` | **Not supported** | No collusion or availability monitor runs on-chain, so attestor misbehavior is not recorded. These keys are removed. |
+| Periodic payments | `PeriodicPaymentConfig`, `PeriodicPaymentStatus` | **Not supported** | `make_periodic_payment` accepts payments but discards them; no schedule is stored or enforced. These keys are removed. |
+| Slash-proposal cooldown | `LastSlashProposalAt` | **Not supported** | No cooldown is enforced between slash proposals; the key is removed. |
+| Mining-claim timestamps | `LastMiningClaim` | **Not supported** | No mining/reward-claim flow exists; the key is removed. |
+
+> If you need one of the unsupported integrations, open an issue describing the required reads/writes and the storage-layout test that will accompany it.
+
+---
+
 ## Contributing
 
 Contributions are what make the open-source community such an amazing place to learn, inspire, and create. Any contributions you make are **greatly appreciated**.

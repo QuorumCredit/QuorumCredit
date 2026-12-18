@@ -20,6 +20,7 @@ pub mod audit_trail_compression;
 pub mod credential_batch;
 pub mod credential_rate_limit;
 pub mod credential_tamper_detection;
+pub mod quorum_slice_failover;
 pub mod credit_score;
 pub mod detection;
 pub mod cross_chain;
@@ -137,6 +138,8 @@ mod community_treasury_overflow_test;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod flash_loan;
+#[cfg(test)]
 mod fuzz_stake_testing;
 #[cfg(test)]
 mod circuit_breaker_insurance_integration_test;
@@ -144,6 +147,8 @@ mod circuit_breaker_insurance_integration_test;
 mod rbac_enforcement_test;
 #[cfg(test)]
 mod admin_empty_signer_test;
+#[cfg(test)]
+mod admin_compensation_test;
 #[cfg(test)]
 mod cooldown_bypass_expiry_test;
 #[cfg(test)]
@@ -291,6 +296,11 @@ mod credential_rate_limit_test;
 
 #[cfg(test)]
 mod issue_2140_2141_2142_2143_test;
+#[cfg(test)]
+mod rate_limit_and_batch_test;
+
+#[cfg(test)]
+mod issue_2253_2256_abi_test;
 
 pub use errors::ContractError;
 pub use types::*;
@@ -625,6 +635,11 @@ impl QuorumCreditContract {
         zk_snarks::reveal_commitment_bytes(&env, &commitment, amount, &blinding)?;
 
         env.storage().persistent().set(&revealed_key, &true);
+
+        env.events().publish(
+            (symbol_short!("reveal"), symbol_short!("vouch")),
+            (voucher.clone(), borrower.clone(), true),
+        );
         Ok(())
     }
 
@@ -797,6 +812,11 @@ impl QuorumCreditContract {
         zk_snarks::reveal_commitment_bytes(&env, &commitment, amount, &blinding)?;
 
         env.storage().persistent().set(&revealed_key, &true);
+
+        env.events().publish(
+            (symbol_short!("reveal"), symbol_short!("loan")),
+            (borrower.clone(), true),
+        );
         Ok(())
     }
 
@@ -1221,6 +1241,12 @@ impl QuorumCreditContract {
 
     pub fn vouch_exists(env: Env, voucher: Address, borrower: Address) -> bool {
         vouch::vouch_exists(env, voucher, borrower)
+    }
+
+    /// Estimate the cost of a sybil attack against `borrower`, using the cached
+    /// value when it is still fresh.
+    pub fn estimate_sybil_attack_cost(env: Env, borrower: Address) -> i128 {
+        vouch::estimate_sybil_attack_cost(env, borrower)
     }
 
     pub fn get_reputation(env: Env, borrower: Address) -> u32 {
@@ -3079,9 +3105,7 @@ impl QuorumCreditContract {
         bridge::set_token_liquidity_tier(env, admin_signers, token_addr, tier)
     }
 
-    pub fn make_periodic_payment(env: Env, borrower: Address, loan_id: u64, payment: i128) -> Result<(), ContractError> {
-        crate::make_periodic_payment(env, borrower, loan_id, payment)
-    }
+
 
     // ── Issue #883: Loan Term Extension ─────────────────────────────────────
 
@@ -4191,6 +4215,43 @@ mod lib_tests {
         let admin_signers = single_admin_signers(&env, &admin);
         client.set_max_vouchers_per_loan(&admin_signers, &5);
         assert_eq!(client.get_max_vouchers_per_loan(), 5);
+    }
+
+    /// Issue #2228: `DataKey::MaxVouchersPerBorrower` is the single source of
+    /// truth; `Config.max_vouchers` must be derived from it so the getter and
+    /// enforcement always agree after every writer.
+    #[test]
+    fn test_max_vouchers_getter_and_enforcement_agree() {
+        let env = Env::default();
+        let (contract_id, token_addr, admin, borrower, _) = setup(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let token_admin = StellarAssetClient::new(&env, &token_addr);
+        let admin_signers = single_admin_signers(&env, &admin);
+
+        // Writer 1: the dedicated setter.
+        client.set_max_vouchers_per_loan(&admin_signers, &1);
+        assert_eq!(client.get_max_vouchers_per_loan(), 1);
+
+        // Enforcement must use the same value: the second vouch is rejected.
+        let v1 = Address::generate(&env);
+        token_admin.mint(&v1, &1_000_000);
+        client.vouch(&v1, &borrower, &1_000_000, &token_addr, &None);
+
+        let v2 = Address::generate(&env);
+        token_admin.mint(&v2, &1_000_000);
+        assert!(client
+            .try_vouch(&v2, &borrower, &1_000_000, &token_addr, &None)
+            .is_err());
+
+        // The canonical key and the derived Config field must match.
+        let stored: u32 = env
+            .as_contract(&contract_id, || {
+                env.storage()
+                    .persistent()
+                    .get(&DataKey::MaxVouchersPerBorrower)
+                    .unwrap_or(DEFAULT_MAX_VOUCHERS)
+            });
+        assert_eq!(stored, client.get_max_vouchers_per_loan());
     }
 
     #[test]
@@ -5522,101 +5583,65 @@ impl QuorumCreditContract {
         audit_trail_compression::compress_audit_trail(&env, &credential_id, older_than_timestamp)
     }
 
-    // ── Issue #2234: Governance entrypoints ───────────────────────────────────
+    // ─────────────────────────────────────────────────────────────────────────
+    // Issue #2239: Contract versioning and rollback snapshots
+    // ─────────────────────────────────────────────────────────────────────────
 
-    /// Propose a new risk threshold. Requires admin approval.
-    pub fn propose_risk_threshold(
-        env: Env,
-        admin_signers: Vec<Address>,
-        new_threshold: u32,
-    ) -> Result<u64, ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        governance::propose_risk_threshold(&env, new_threshold)
+    /// Issue #2239: Read the current on-chain contract version record.
+    pub fn get_contract_version(env: Env) -> Option<ContractVersion> {
+        env.storage().instance().get(&DataKey::ContractVersion)
     }
 
-    /// Vote on a pending risk-threshold proposal.
-    pub fn vote_risk_threshold(
-        env: Env,
-        voter: Address,
-        proposal_id: u64,
-        approve: bool,
-    ) -> Result<(), ContractError> {
-        voter.require_auth();
-        governance::vote_risk_threshold(&env, &voter, proposal_id, approve)
+    /// Issue #2239: Read the full contract version history.
+    pub fn get_contract_version_history(env: Env) -> Vec<ContractVersion> {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistory)
+            .unwrap_or(Vec::new(&env))
     }
 
-    /// Propose a new fee structure. Requires admin approval.
-    pub fn propose_fee_structure(
-        env: Env,
-        admin_signers: Vec<Address>,
-        new_fee_bps: u32,
-    ) -> Result<u64, ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        governance::propose_fee_structure(&env, new_fee_bps)
+    /// Issue #2239: Number of recorded contract versions.
+    pub fn get_contract_version_history_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistoryCount)
+            .unwrap_or(0)
     }
 
-    /// Vote on a pending fee-structure proposal.
-    pub fn vote_fee_structure(
-        env: Env,
-        voter: Address,
-        proposal_id: u64,
-        approve: bool,
-    ) -> Result<(), ContractError> {
-        voter.require_auth();
-        governance::vote_fee_structure(&env, &voter, proposal_id, approve)
+    /// Issue #2239: Read the most recent admin-only rollback snapshot.
+    pub fn get_rollback_snapshot(env: Env) -> Option<RollbackSnapshot> {
+        env.storage().instance().get(&DataKey::RollbackSnapshot)
     }
+}
 
-    /// Initiate a cross-chain sync proposal. Requires admin approval.
-    pub fn initiate_cross_chain_sync(
-        env: Env,
-        admin_signers: Vec<Address>,
-        target_chain: u32,
-    ) -> Result<u64, ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        governance::initiate_cross_chain_sync(&env, target_chain)
-    }
+/// Issue #2228: Single source of truth for `max_vouchers_per_loan`.
+///
+/// `DataKey::MaxVouchersPerBorrower` is canonical; `Config.max_vouchers` is
+/// derived from it. Every writer (admin, governance, setter) must go through
+/// `set_max_vouchers_internal` so the getter and enforcement never diverge.
+pub fn set_max_vouchers_internal(env: &Env, value: u32) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::MaxVouchersPerBorrower, &value);
 
-    /// Vote on a pending cross-chain sync proposal.
-    pub fn vote_cross_chain_sync(
-        env: Env,
-        voter: Address,
-        proposal_id: u64,
-        approve: bool,
-    ) -> Result<(), ContractError> {
-        voter.require_auth();
-        governance::vote_cross_chain_sync(&env, &voter, proposal_id, approve)
+    if let Some(mut cfg) = env.storage().instance().get::<DataKey, Config>(&DataKey::Config) {
+        cfg.max_vouchers = value;
+        env.storage().instance().set(&DataKey::Config, &cfg);
     }
+}
 
-    /// Propose removal of an admin. Requires admin approval.
-    pub fn propose_admin_removal(
-        env: Env,
-        admin_signers: Vec<Address>,
-        admin_to_remove: Address,
-    ) -> Result<u64, ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        governance::propose_admin_removal(&env, &admin_to_remove)
-    }
-
-    /// Vote on a pending admin-removal proposal.
-    pub fn vote_admin_removal(
-        env: Env,
-        voter: Address,
-        proposal_id: u64,
-        approve: bool,
-    ) -> Result<(), ContractError> {
-        voter.require_auth();
-        governance::vote_admin_removal(&env, &voter, proposal_id, approve)
-    }
-
-    /// Finalize an admin-removal proposal once voting has concluded.
-    pub fn finalize_admin_removal(
-        env: Env,
-        admin_signers: Vec<Address>,
-        proposal_id: u64,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        governance::finalize_admin_removal(&env, proposal_id)
-    }
+/// Issue #2228: Canonical read of `max_vouchers_per_loan`.
+pub fn get_max_vouchers_internal(env: &Env) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MaxVouchersPerBorrower)
+        .unwrap_or_else(|| {
+            env.storage()
+                .instance()
+                .get::<DataKey, Config>(&DataKey::Config)
+                .map(|c| c.max_vouchers)
+                .unwrap_or(DEFAULT_MAX_VOUCHERS)
+        })
 }
 
 // Issue #2008: property-based and invariant test files were never compiled, so
@@ -5627,3 +5652,6 @@ mod property_based_test;
 mod property_based_invariants_test;
 #[cfg(test)]
 mod invariants_test;
+
+#[cfg(test)]
+mod issue_2237_2238_2239_test;

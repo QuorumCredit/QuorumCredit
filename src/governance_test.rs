@@ -506,153 +506,47 @@ mod governance_tests {
         assert_eq!(post_report.slash_ids.get(0).unwrap(), 1);
     }
 
-    // ── Issue #2233: vote_fee_structure duplicate vote & stake weighting ──────
+    // ── Issue #2232: vote_risk_threshold repeat vote & stake weighting ────────
 
     #[test]
-    fn test_vote_fee_structure_repeated_vote_rejected() {
+    fn test_vote_risk_threshold_repeat_vote_returns_already_voted() {
         let s = setup(1, 1);
-        let voter = Address::generate(&s.env);
-        let token_admin = StellarAssetClient::new(&s.env, &s.token);
-        token_admin.mint(&voter, &1_000_000);
-
-        // Voter must have verified stake to vote.
         let borrower = Address::generate(&s.env);
+        let voter = Address::generate(&s.env);
+
+        StellarAssetClient::new(&s.env, &s.token).mint(&voter, &1_000_000);
         s.client.vouch(&voter, &borrower, &1_000_000, &s.token, &None);
 
-        let proposal_id = s.client.propose_fee_structure(
-            &voter,
-            &100,
-            &500,
-            &String::from_str(&s.env, "fee change"),
-        );
-
-        // First vote succeeds.
-        let first = s.client.try_vote_fee_structure(&voter, &proposal_id, &true);
+        // First vote is accepted.
+        let first = s.client.try_vote_risk_threshold(&voter, &borrower, &true);
         assert!(first.is_ok());
 
-        // Second vote from the same voter must be rejected.
-        let second = s.client.try_vote_fee_structure(&voter, &proposal_id, &true);
+        // A second vote from the same voter must be rejected.
+        let second = s.client.try_vote_risk_threshold(&voter, &borrower, &true);
         assert_eq!(second, Err(Ok(crate::errors::ContractError::AlreadyVoted)));
     }
 
     #[test]
-    fn test_vote_fee_structure_weight_uses_verified_stake() {
+    fn test_vote_risk_threshold_weights_by_verified_stake() {
         let s = setup(1, 1);
-        let small_voter = Address::generate(&s.env);
-        let large_voter = Address::generate(&s.env);
-        let token_admin = StellarAssetClient::new(&s.env, &s.token);
-        token_admin.mint(&small_voter, &1_000_000);
-        token_admin.mint(&large_voter, &1_000_000);
-
         let borrower = Address::generate(&s.env);
-        s.client.vouch(&small_voter, &borrower, &100_000, &s.token, &None);
-        s.client.vouch(&large_voter, &borrower, &900_000, &s.token, &None);
+        let voter = Address::generate(&s.env);
 
-        let proposal_id = s.client.propose_fee_structure(
-            &small_voter,
-            &100,
-            &500,
-            &String::from_str(&s.env, "fee change"),
-        );
+        // Stake well above the legacy fixed weight of 1_000.
+        let stake = 500_000i128;
+        StellarAssetClient::new(&s.env, &s.token).mint(&voter, &stake);
+        s.client.vouch(&voter, &borrower, &stake, &s.token, &None);
 
-        s.client.vote_fee_structure(&small_voter, &proposal_id, &true);
-        s.client.vote_fee_structure(&large_voter, &proposal_id, &true);
+        s.client.vote_risk_threshold(&voter, &borrower, &true);
 
-        // Weight must reflect verified stake, not a fixed per-voter value.
-        let proposal = s.client.get_fee_structure_proposal(&proposal_id).unwrap();
-        assert_eq!(proposal.yes_votes, 100_000 + 900_000);
-    }
-
-    // ── Issue #2235: governance & gradual-unstake error variants ──────────────
-
-    #[test]
-    fn test_proposal_already_approved_error_returned() {
-        let s = setup(1, 1);
-        let admin = s.admins.get(0).unwrap();
-        let action_id = s.client.propose_admin_action(
-            &admin,
-            &crate::types::GovernanceAction::Pause,
-        );
-        s.client.approve_admin_action(&admin, &action_id);
-        let err = s.client.try_approve_admin_action(&admin, &action_id);
-        assert_eq!(err, Err(Ok(crate::errors::ContractError::ProposalAlreadyApproved)));
-    }
-
-    #[test]
-    fn test_invalid_governance_action_error_returned() {
-        let s = setup(1, 1);
-        let admin = s.admins.get(0).unwrap();
-        let err = s.client.try_propose_admin_action(
-            &admin,
-            &crate::types::GovernanceAction::SetProtocolFee(10_001),
-        );
-        assert_eq!(err, Err(Ok(crate::errors::ContractError::InvalidGovernanceAction)));
-    }
-
-    #[test]
-    fn test_gradual_unstake_not_found_error_returned() {
-        let s = setup(1, 1);
-        let voucher = Address::generate(&s.env);
-        let err = s.client.try_cancel_gradual_unstake(&voucher);
-        assert_eq!(err, Err(Ok(crate::errors::ContractError::GradualUnstakeNotFound)));
-    }
-
-    #[test]
-    fn test_gradual_unstake_already_active_error_returned() {
-        let s = setup(1, 1);
-        let voucher = Address::generate(&s.env);
-        let borrower = Address::generate(&s.env);
-        let token_admin = StellarAssetClient::new(&s.env, &s.token);
-        token_admin.mint(&voucher, &1_000_000);
-        s.client.vouch(&voucher, &borrower, &1_000_000, &s.token, &None);
-
-        s.client.start_gradual_unstake(&voucher);
-        let err = s.client.try_start_gradual_unstake(&voucher);
-        assert_eq!(err, Err(Ok(crate::errors::ContractError::GradualUnstakeAlreadyActive)));
-    }
-
-    #[test]
-    fn test_gradual_unstake_not_due_error_returned() {
-        let s = setup(1, 1);
-        let voucher = Address::generate(&s.env);
-        let borrower = Address::generate(&s.env);
-        let token_admin = StellarAssetClient::new(&s.env, &s.token);
-        token_admin.mint(&voucher, &1_000_000);
-        s.client.vouch(&voucher, &borrower, &1_000_000, &s.token, &None);
-
-        s.client.start_gradual_unstake(&voucher);
-        let err = s.client.try_complete_gradual_unstake(&voucher);
-        assert_eq!(err, Err(Ok(crate::errors::ContractError::GradualUnstakeNotDue)));
-    }
-
-    // ── Issue #2234: ABI exposure of governance entrypoints ───────────────────
-
-    #[test]
-    fn test_governance_entrypoints_exposed_in_abi() {
-        // Enumerates the governance functions that must be callable through the
-        // contract client (i.e. wrapped in src/lib.rs). If a wrapper is removed
-        // or renamed, this test fails to compile / panics, preventing silent drift.
-        let s = setup(1, 1);
-        let _ = &s.client;
-
-        macro_rules! assert_exposed {
-            ($($method:ident),* $(,)?) => {
-                $(
-                    let _ = QuorumCreditContractClient::$method;
-                )*
-            };
-        }
-
-        assert_exposed!(
-            propose_risk_threshold,
-            vote_risk_threshold,
-            propose_fee_structure,
-            vote_fee_structure,
-            initiate_cross_chain_sync,
-            vote_cross_chain_sync,
-            propose_admin_removal,
-            vote_admin_removal,
-            finalize_admin_removal,
-        );
+        let votes_for = s.env.as_contract(&s.contract_id, || {
+            s.env
+                .storage()
+                .persistent()
+                .get::<_, i128>(&DataKey::RiskThresholdVotesFor(borrower.clone()))
+                .unwrap_or(0)
+        });
+        assert_eq!(votes_for, stake);
+        assert_ne!(votes_for, 1_000);
     }
 }

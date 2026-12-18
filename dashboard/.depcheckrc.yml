@@ -1,0 +1,5 @@
+# Packages used without a direct import, so depcheck cannot see the use.
+ignores:
+  - jsdom            # vitest environment set in dashboard/vite.config.ts (environment: "jsdom")
+  - "@testing-library/dom"  # required peer dependency of @testing-library/react
+  - recharts         # imported in src/AnalyticsDashboard.tsx (multi-line import that depcheck fails to parse)

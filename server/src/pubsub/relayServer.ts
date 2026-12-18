@@ -27,7 +27,11 @@ export interface RelayServerHandle {
   close(): Promise<void>;
 }
 
-export function startRelayServer(port = 0): Promise<RelayServerHandle> {
+/**
+ * Starts the relay on `host:port`. Defaults to loopback: the relay has no authentication,
+ * so binding it to a routable interface exposes unauthenticated pub/sub and lock access.
+ */
+export function startRelayServer(port = 0, host = "127.0.0.1"): Promise<RelayServerHandle> {
   return new Promise((resolve, reject) => {
     const subscriptions = new Map<Socket, Set<string>>();
     const locks = new Map<string, LockEntry>();
@@ -83,7 +87,7 @@ export function startRelayServer(port = 0): Promise<RelayServerHandle> {
     });
 
     server.on("error", reject);
-    server.listen(port, "127.0.0.1", () => {
+    server.listen(port, host, () => {
       const addr = server.address();
       const boundPort = typeof addr === "object" && addr ? addr.port : port;
       resolve({
