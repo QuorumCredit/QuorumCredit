@@ -5521,6 +5521,176 @@ impl QuorumCreditContract {
     ) -> Result<u32, ContractError> {
         audit_trail_compression::compress_audit_trail(&env, &credential_id, older_than_timestamp)
     }
+
+    // ── Issue #2246: Credit-Tier Reward Functions ─────────────────────────────
+
+    /// Issue #2246: Apply the credit-tier reward to a borrower's maximum loan
+    /// amount. Higher tiers receive a larger max-loan allowance as configured
+    /// in the credit score module.
+    pub fn apply_tier_rewards_to_max_loan(
+        env: Env,
+        borrower: Address,
+        base_max_loan: i128,
+    ) -> i128 {
+        credit_score::apply_tier_rewards_to_max_loan(&env, &borrower, base_max_loan)
+    }
+
+    /// Issue #2246: Apply the credit-tier reward to a borrower's loan duration.
+    /// Higher tiers receive a longer maximum duration as configured in the
+    /// credit score module.
+    pub fn apply_tier_rewards_to_duration(
+        env: Env,
+        borrower: Address,
+        base_duration: u64,
+    ) -> u64 {
+        credit_score::apply_tier_rewards_to_duration(&env, &borrower, base_duration)
+    }
+
+    /// Issue #2246: Apply the credit-tier reward to a borrower's fee.
+    /// Higher tiers receive a reduced fee as configured in the credit score
+    /// module.
+    pub fn apply_tier_rewards_to_fee(
+        env: Env,
+        borrower: Address,
+        base_fee: i128,
+    ) -> i128 {
+        credit_score::apply_tier_rewards_to_fee(&env, &borrower, base_fee)
+    }
+
+    // ── Issue #2247: Multi-Token Eligibility and Bridge Validation ────────────
+
+    /// Issue #2247: Whether `borrower` is eligible for a multi-token loan across
+    /// the supplied tokens. Matches the single-token eligibility result when
+    /// only one token is supplied.
+    pub fn is_eligible_multi_token(
+        env: Env,
+        borrower: Address,
+        tokens: Vec<Address>,
+    ) -> bool {
+        vouch::is_eligible_multi_token(&env, &borrower, &tokens)
+    }
+
+    /// Issue #2247: Total stake vouched for `borrower` across all tokens.
+    pub fn total_vouched_all_tokens(env: Env, borrower: Address) -> i128 {
+        vouch::total_vouched_all_tokens(&env, &borrower)
+    }
+
+    /// Issue #2247: Admin: mark a bridged vouch as validated (or revoke the
+    /// validation flag). Requires admin approval.
+    pub fn set_bridge_validated(
+        env: Env,
+        admin_signers: Vec<Address>,
+        voucher: Address,
+        borrower: Address,
+        validated: bool,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        vouch::set_bridge_validated(&env, &voucher, &borrower, validated)
+    }
+
+    /// Issue #2247: Whether a bridged vouch has been validated by an operator.
+    pub fn is_bridge_validated(env: Env, voucher: Address, borrower: Address) -> bool {
+        vouch::is_bridge_validated(&env, &voucher, &borrower)
+    }
+
+    // ── Issue #2248: Admin Configuration Setters ──────────────────────────────
+
+    /// Issue #2248: Set the dynamic slash threshold (bps). Requires admin
+    /// approval. Bounds are validated by the admin module.
+    pub fn set_dynamic_slash_threshold(
+        env: Env,
+        admin_signers: Vec<Address>,
+        threshold_bps: u32,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        admin::set_dynamic_slash_threshold(env, threshold_bps)
+    }
+
+    /// Issue #2248: Enable or disable loan-size-based slashing. Requires admin
+    /// approval.
+    pub fn set_loan_size_slash_enabled(
+        env: Env,
+        admin_signers: Vec<Address>,
+        enabled: bool,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        admin::set_loan_size_slash_enabled(env, enabled)
+    }
+
+    /// Issue #2248: Set the maximum loan-size slash in bps. Requires admin
+    /// approval. Bounds are validated by the admin module.
+    pub fn set_loan_size_slash_max_bps(
+        env: Env,
+        admin_signers: Vec<Address>,
+        max_bps: u32,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        admin::set_loan_size_slash_max_bps(env, max_bps)
+    }
+
+    /// Issue #2248: Set the prepayment penalty in bps. Requires admin approval.
+    /// Bounds are validated by the admin module.
+    pub fn set_prepayment_penalty_bps(
+        env: Env,
+        admin_signers: Vec<Address>,
+        penalty_bps: u32,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        admin::set_prepayment_penalty_bps(env, penalty_bps)
+    }
+
+    /// Issue #2248: Set the admin compensation in bps. Requires admin approval.
+    /// Bounds are validated by the admin module.
+    pub fn set_admin_compensation_bps(
+        env: Env,
+        admin_signers: Vec<Address>,
+        compensation_bps: u32,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        admin::set_admin_compensation_bps(env, compensation_bps)
+    }
+
+    /// Issue #2248: Fund the admin compensation pool. Requires admin approval.
+    pub fn fund_admin_compensation(
+        env: Env,
+        admin_signers: Vec<Address>,
+        amount: i128,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        admin::fund_admin_compensation(env, amount)
+    }
+
+    /// Issue #2248: Set the rate limit configuration. Requires admin approval.
+    pub fn set_rate_limit_config(
+        env: Env,
+        admin_signers: Vec<Address>,
+        config: RateLimitConfig,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        admin::set_rate_limit_config(env, config)
+    }
+
+    /// Issue #2248: Set the permissions for a role. Requires admin approval.
+    pub fn set_role_permissions(
+        env: Env,
+        admin_signers: Vec<Address>,
+        role: rbac::Role,
+        permissions: Vec<rbac::Permission>,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        admin::set_role_permissions(env, role, permissions)
+    }
+
+    /// Issue #2248: Set the multi-tier approval thresholds. Requires admin
+    /// approval.
+    pub fn set_multi_tier_thresholds(
+        env: Env,
+        admin_signers: Vec<Address>,
+        thresholds: Vec<MultiTierThreshold>,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        admin::set_multi_tier_thresholds(env, thresholds)
+    }
 }
 
 // Issue #2008: property-based and invariant test files were never compiled, so

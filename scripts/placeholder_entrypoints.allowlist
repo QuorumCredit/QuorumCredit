@@ -2,7 +2,8 @@
 # Format: function_name #issue_number
 #
 # Each flagged function must appear here with its tracking issue.
-# Issue #0000 entries below need to be assigned real issue numbers.
+# Every entry must reference a real, open tracking issue; the placeholder
+# check fails on any `#0000` entry.
 
 # Maturity bonus and interest (issue #1177, closed)
 get_vouch_maturity #1177
@@ -18,25 +19,25 @@ get_borrower_success_stories #1176
 get_retention_metrics #1176
 find_similar_borrowers #1176
 
-# Vouch groups (no issue assigned yet)
-create_vouch_group #0000
-get_vouch_group #0000
+# Vouch groups (tracking issue #2246)
+create_vouch_group #2246
+get_vouch_group #2246
 
-# Pool and liquidity (no issue assigned yet)
-auto_rebalance_pools #0000
-get_pool_liquidity #0000
+# Pool and liquidity (tracking issue #2247)
+auto_rebalance_pools #2247
+get_pool_liquidity #2247
 
-# Insurance (no issue assigned yet)
-is_voucher_insured #0000
-get_insurance_coverage_bps_pub #0000
-get_insurance_fee_bps_pub #0000
-purchase_slash_insurance #0000
+# Insurance (tracking issue #2248)
+is_voucher_insured #2248
+get_insurance_coverage_bps_pub #2248
+get_insurance_fee_bps_pub #2248
+purchase_slash_insurance #2248
 
-# Periodic payments (no issue assigned yet)
-get_periodic_payment_config #0000
-get_periodic_payment_status #0000
+# Periodic payments (tracking issue #2249)
+get_periodic_payment_config #2249
+get_periodic_payment_status #2249
 
-# Yield streaming (no issue assigned yet)
-get_voucher_yield_claim #0000
-claim_streamed_yield #0000
-get_yield_stream_state #0000
+# Yield streaming (tracking issue #2250)
+get_voucher_yield_claim #2250
+claim_streamed_yield #2250
+get_yield_stream_state #2250

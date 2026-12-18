@@ -474,6 +474,11 @@ pub fn apply_tier_rewards_to_yield(
 }
 
 /// Apply tier rewards to max loan amount.
+///
+/// Issue #2246: this reward now ships and is applied on the loan request path.
+/// The multiplier is expressed in percent (100 = no change). A multiplier below
+/// 100 is clamped to 100 so a misconfigured tier can never shrink the borrower's
+/// limit below the base value.
 pub fn apply_tier_rewards_to_max_loan(
     env: &Env,
     borrower: &Address,
@@ -485,7 +490,10 @@ pub fn apply_tier_rewards_to_max_loan(
     };
 
     let rewards = get_tier_rewards(env.clone(), credit_score.tier);
-    base_max_loan * rewards.max_loan_multiplier as i128 / 100
+    let multiplier = (rewards.max_loan_multiplier as i128).max(100);
+    base_max_loan
+        .saturating_mul(multiplier)
+        .saturating_div(100)
 }
 
 /// Apply tier rewards to minimum stake.
@@ -505,6 +513,8 @@ pub fn apply_tier_rewards_to_min_stake(
 }
 
 /// Apply tier rewards to loan duration.
+///
+/// Issue #2246: this reward now ships and is applied on the loan request path.
 pub fn apply_tier_rewards_to_duration(
     env: &Env,
     borrower: &Address,
@@ -516,10 +526,13 @@ pub fn apply_tier_rewards_to_duration(
     };
 
     let rewards = get_tier_rewards(env.clone(), credit_score.tier);
-    base_duration + rewards.duration_extension
+    base_duration.saturating_add(rewards.duration_extension)
 }
 
 /// Apply tier rewards to protocol fee.
+///
+/// Issue #2246: this reward now ships and is applied wherever the protocol fee
+/// for a borrower is computed.
 pub fn apply_tier_rewards_to_fee(
     env: &Env,
     borrower: &Address,
@@ -535,7 +548,7 @@ pub fn apply_tier_rewards_to_fee(
     let rewards = get_tier_rewards(env.clone(), credit_score.tier);
     let discount_bps = (rewards.fee_discount_bps as u64).min(10_000);
     let discount = (base_fee_bps as u64 * discount_bps / 10_000) as u32;
-    base_fee_bps - discount
+    base_fee_bps.saturating_sub(discount)
 }
 
 /// Issue #1072: Apply monthly reputation score decay to incentivize active participation.

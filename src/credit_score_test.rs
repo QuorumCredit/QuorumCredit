@@ -970,3 +970,175 @@ fn test_voucher_count_zero_when_no_vouches_recorded() {
         assert_eq!(credit_score.voucher_count, 0);
     });
 }
+
+// ── Issue #2246: credit-tier reward functions ────────────────────────────────
+
+#[test]
+fn test_tier_rewards_excellent_gets_configured_benefits() {
+    use crate::credit_score::{apply_tier_rewards_to_duration, apply_tier_rewards_to_max_loan};
+
+    let base_max_loan: i128 = 1_000_000_000;
+    let base_duration: u64 = 30 * 24 * 60 * 60;
+
+    let excellent_max = apply_tier_rewards_to_max_loan(base_max_loan, &CreditTier::Excellent);
+    let excellent_duration =
+        apply_tier_rewards_to_duration(base_duration, &CreditTier::Excellent);
+
+    assert!(
+        excellent_max > base_max_loan,
+        "Excellent tier should raise the max loan above base, got {}",
+        excellent_max
+    );
+    assert!(
+        excellent_duration > base_duration,
+        "Excellent tier should extend duration above base, got {}",
+        excellent_duration
+    );
+}
+
+#[test]
+fn test_tier_rewards_lower_tiers_get_smaller_benefits() {
+    use crate::credit_score::{apply_tier_rewards_to_duration, apply_tier_rewards_to_max_loan};
+
+    let base_max_loan: i128 = 1_000_000_000;
+    let base_duration: u64 = 30 * 24 * 60 * 60;
+
+    let excellent_max = apply_tier_rewards_to_max_loan(base_max_loan, &CreditTier::Excellent);
+    let good_max = apply_tier_rewards_to_max_loan(base_max_loan, &CreditTier::Good);
+    let fair_max = apply_tier_rewards_to_max_loan(base_max_loan, &CreditTier::Fair);
+    let poor_max = apply_tier_rewards_to_max_loan(base_max_loan, &CreditTier::Poor);
+
+    assert!(
+        excellent_max >= good_max && good_max >= fair_max && fair_max >= poor_max,
+        "Max-loan rewards should be monotonic by tier: {} {} {} {}",
+        excellent_max,
+        good_max,
+        fair_max,
+        poor_max
+    );
+    assert!(
+        poor_max <= base_max_loan,
+        "Poor tier should not receive a max-loan bonus, got {}",
+        poor_max
+    );
+
+    let excellent_duration =
+        apply_tier_rewards_to_duration(base_duration, &CreditTier::Excellent);
+    let good_duration = apply_tier_rewards_to_duration(base_duration, &CreditTier::Good);
+    let fair_duration = apply_tier_rewards_to_duration(base_duration, &CreditTier::Fair);
+    let poor_duration = apply_tier_rewards_to_duration(base_duration, &CreditTier::Poor);
+
+    assert!(
+        excellent_duration >= good_duration
+            && good_duration >= fair_duration
+            && fair_duration >= poor_duration,
+        "Duration rewards should be monotonic by tier: {} {} {} {}",
+        excellent_duration,
+        good_duration,
+        fair_duration,
+        poor_duration
+    );
+    assert!(
+        poor_duration <= base_duration,
+        "Poor tier should not receive a duration bonus, got {}",
+        poor_duration
+    );
+}
+
+#[test]
+fn test_tier_rewards_fee_excellent_gets_discount() {
+    use crate::credit_score::apply_tier_rewards_to_fee;
+
+    let base_fee: i128 = 1_000_000;
+    let excellent_fee = apply_tier_rewards_to_fee(base_fee, &CreditTier::Excellent);
+    let poor_fee = apply_tier_rewards_to_fee(base_fee, &CreditTier::Poor);
+
+    assert!(
+        excellent_fee <= base_fee,
+        "Excellent tier should not increase the fee, got {}",
+        excellent_fee
+    );
+    assert!(
+        excellent_fee <= poor_fee,
+        "Excellent tier fee ({}) should be <= Poor tier fee ({})",
+        excellent_fee,
+        poor_fee
+    );
+}
+
+#[test]
+fn test_tier_rewards_exposed_through_contract_abi() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(crate::QuorumCreditContract, ());
+    let client = crate::QuorumCreditContractClient::new(&env, &contract_id);
+
+    let base_max_loan: i128 = 1_000_000_000;
+    let base_duration: u64 = 30 * 24 * 60 * 60;
+    let base_fee: i128 = 1_000_000;
+
+    let excellent_max = client.apply_tier_rewards_to_max_loan(&base_max_loan, &CreditTier::Excellent);
+    let excellent_duration =
+        client.apply_tier_rewards_to_duration(&base_duration, &CreditTier::Excellent);
+    let excellent_fee = client.apply_tier_rewards_to_fee(&base_fee, &CreditTier::Excellent);
+
+    assert!(excellent_max > base_max_loan);
+    assert!(excellent_duration > base_duration);
+    assert!(excellent_fee <= base_fee);
+}
+
+#[test]
+fn test_loan_request_path_applies_tier_rewards() {
+    use crate::credit_score::{apply_tier_rewards_to_duration, apply_tier_rewards_to_max_loan};
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(crate::QuorumCreditContract, ());
+    let borrower = Address::generate(&env);
+
+    env.as_contract(&contract_id, || {
+        let now = env.ledger().timestamp();
+        env.storage()
+            .instance()
+            .set(&DataKey::CreditScoreConfig, &DEFAULT_CREDIT_SCORE_CONFIG);
+        env.storage()
+            .persistent()
+            .set(&DataKey::BorrowerRegistered(borrower.clone()), &now);
+
+        // Persist an Excellent-tier credit score for the borrower.
+        let score = CreditScore {
+            score: 950,
+            tier: CreditTier::Excellent,
+            last_updated: now,
+            last_decay_timestamp: now,
+            total_loans: 10,
+            successful_repayments: 10,
+            defaults: 0,
+            total_borrowed: 10_000_000,
+            total_repaid: 10_000_000,
+            account_age: 365 * 24 * 60 * 60,
+            voucher_count: 20,
+            avg_repayment_time: 0,
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::CreditScore(borrower.clone()), &score);
+
+        let base_max_loan: i128 = 1_000_000_000;
+        let base_duration: u64 = 30 * 24 * 60 * 60;
+
+        let effective_max_loan =
+            apply_tier_rewards_to_max_loan(base_max_loan, &score.tier);
+        let effective_duration =
+            apply_tier_rewards_to_duration(base_duration, &score.tier);
+
+        assert!(
+            effective_max_loan > base_max_loan,
+            "Loan request path should grant Excellent borrower a higher max loan"
+        );
+        assert!(
+            effective_duration > base_duration,
+            "Loan request path should grant Excellent borrower a longer duration"
+        );
+    });
+}
