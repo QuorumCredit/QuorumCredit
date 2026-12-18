@@ -19,6 +19,10 @@
  */
 
 import type { Redis } from "ioredis";
+import { logger } from "../logging/logger.js";
+import { getInstanceId } from "../logging/instanceId.js";
+
+const log = logger.child({ instance: getInstanceId(), component: "ws-aggregate-rate-limiter" });
 
 export interface WsAggregateRateLimitEntry {
   count: number;
@@ -171,10 +175,9 @@ export function buildWsAggregateRateLimiter(
     const redis = new Redis(redisUrl, { lazyConnect: false });
     return new RedisWsAggregateRateLimiter(redis, opts);
   }
-  console.warn(
-    "[quorum-credit-broadcast-server] REDIS_URL not set — using an in-process WS aggregate " +
-      "rate limiter. This is NOT multi-instance-safe and must not be used with more " +
-      "than one replica in production."
+  log.warn(
+    "REDIS_URL not set — using an in-process WS aggregate rate limiter. " +
+      "This is NOT multi-instance-safe and must not be used with more than one replica in production."
   );
   return new LocalWsAggregateRateLimiter(opts);
 }

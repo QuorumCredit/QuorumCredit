@@ -138,6 +138,8 @@ mod community_treasury_overflow_test;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod flash_loan;
+#[cfg(test)]
 mod fuzz_stake_testing;
 #[cfg(test)]
 mod circuit_breaker_insurance_integration_test;
@@ -145,6 +147,8 @@ mod circuit_breaker_insurance_integration_test;
 mod rbac_enforcement_test;
 #[cfg(test)]
 mod admin_empty_signer_test;
+#[cfg(test)]
+mod admin_compensation_test;
 #[cfg(test)]
 mod cooldown_bypass_expiry_test;
 #[cfg(test)]
@@ -292,6 +296,8 @@ mod credential_rate_limit_test;
 
 #[cfg(test)]
 mod issue_2140_2141_2142_2143_test;
+#[cfg(test)]
+mod rate_limit_and_batch_test;
 
 #[cfg(test)]
 mod issue_2253_2256_abi_test;
@@ -4197,6 +4203,43 @@ mod lib_tests {
         assert_eq!(client.get_max_vouchers_per_loan(), 5);
     }
 
+    /// Issue #2228: `DataKey::MaxVouchersPerBorrower` is the single source of
+    /// truth; `Config.max_vouchers` must be derived from it so the getter and
+    /// enforcement always agree after every writer.
+    #[test]
+    fn test_max_vouchers_getter_and_enforcement_agree() {
+        let env = Env::default();
+        let (contract_id, token_addr, admin, borrower, _) = setup(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let token_admin = StellarAssetClient::new(&env, &token_addr);
+        let admin_signers = single_admin_signers(&env, &admin);
+
+        // Writer 1: the dedicated setter.
+        client.set_max_vouchers_per_loan(&admin_signers, &1);
+        assert_eq!(client.get_max_vouchers_per_loan(), 1);
+
+        // Enforcement must use the same value: the second vouch is rejected.
+        let v1 = Address::generate(&env);
+        token_admin.mint(&v1, &1_000_000);
+        client.vouch(&v1, &borrower, &1_000_000, &token_addr, &None);
+
+        let v2 = Address::generate(&env);
+        token_admin.mint(&v2, &1_000_000);
+        assert!(client
+            .try_vouch(&v2, &borrower, &1_000_000, &token_addr, &None)
+            .is_err());
+
+        // The canonical key and the derived Config field must match.
+        let stored: u32 = env
+            .as_contract(&contract_id, || {
+                env.storage()
+                    .persistent()
+                    .get(&DataKey::MaxVouchersPerBorrower)
+                    .unwrap_or(DEFAULT_MAX_VOUCHERS)
+            });
+        assert_eq!(stored, client.get_max_vouchers_per_loan());
+    }
+
     #[test]
     fn test_vouch_rejected_when_cap_reached() {
         let env = Env::default();
@@ -5527,249 +5570,64 @@ impl QuorumCreditContract {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Issue #2253: Shared nonce / replay-protection entrypoints
+    // Issue #2239: Contract versioning and rollback snapshots
     // ─────────────────────────────────────────────────────────────────────────
 
-    /// Issue #2253: Read the next expected nonce for `actor`.
-    ///
-    /// Replay-protected operations consume a monotonically increasing nonce per
-    /// actor. Callers should read this value, sign the operation with it, and
-    /// pass it to the corresponding `*_with_nonce` entrypoint.
-    pub fn get_next_nonce(env: Env, actor: Address) -> u64 {
-        helpers::next_nonce(&env, &actor)
+    /// Issue #2239: Read the current on-chain contract version record.
+    pub fn get_contract_version(env: Env) -> Option<ContractVersion> {
+        env.storage().instance().get(&DataKey::ContractVersion)
     }
 
-    /// Issue #2253: Request a loan with replay protection.
-    ///
-    /// `nonce` must equal the actor's current expected nonce; it is consumed on
-    /// success and any reuse is rejected with `ContractError::InvalidNonce`.
-    pub fn request_loan_with_nonce(
-        env: Env,
-        borrower: Address,
-        amount: i128,
-        threshold: i128,
-        token: Address,
-        nonce: u64,
-    ) -> Result<(), ContractError> {
-        helpers::verify_and_consume_nonce(&env, &borrower, nonce)?;
-        helpers::require_graduated_response(&env, helpers::ThreatLevel::Elevated)?;
-        loan::request_loan(env, borrower, amount, threshold, token)
+    /// Issue #2239: Read the full contract version history.
+    pub fn get_contract_version_history(env: Env) -> Vec<ContractVersion> {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistory)
+            .unwrap_or(Vec::new(&env))
     }
 
-    /// Issue #2253: Repay a loan with replay protection.
-    ///
-    /// `nonce` must equal the borrower's current expected nonce; it is consumed
-    /// on success and any reuse is rejected with `ContractError::InvalidNonce`.
-    pub fn repay_loan_with_nonce(
-        env: Env,
-        borrower: Address,
-        payment: i128,
-        nonce: u64,
-    ) -> Result<(), ContractError> {
-        helpers::verify_and_consume_nonce(&env, &borrower, nonce)?;
-        helpers::require_graduated_response(&env, helpers::ThreatLevel::Elevated)?;
-        loan::repay_loan(env, borrower, payment)
+    /// Issue #2239: Number of recorded contract versions.
+    pub fn get_contract_version_history_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistoryCount)
+            .unwrap_or(0)
     }
 
-    /// Issue #2253: Vote on a slash proposal with replay protection.
-    ///
-    /// `nonce` must equal the voucher's current expected nonce; it is consumed
-    /// on success and any reuse is rejected with `ContractError::InvalidNonce`.
-    pub fn vote_slash_with_nonce(
-        env: Env,
-        voucher: Address,
-        borrower: Address,
-        approve: bool,
-        nonce: u64,
-    ) -> Result<VoteSlashResult, ContractError> {
-        helpers::verify_and_consume_nonce(&env, &voucher, nonce)?;
-        helpers::require_graduated_response(&env, helpers::ThreatLevel::Elevated)?;
-        governance::vote_slash(env, voucher, borrower, approve)
+    /// Issue #2239: Read the most recent admin-only rollback snapshot.
+    pub fn get_rollback_snapshot(env: Env) -> Option<RollbackSnapshot> {
+        env.storage().instance().get(&DataKey::RollbackSnapshot)
     }
+}
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // Issue #2254: Threat-level and graduated-response gating
-    // ─────────────────────────────────────────────────────────────────────────
+/// Issue #2228: Single source of truth for `max_vouchers_per_loan`.
+///
+/// `DataKey::MaxVouchersPerBorrower` is canonical; `Config.max_vouchers` is
+/// derived from it. Every writer (admin, governance, setter) must go through
+/// `set_max_vouchers_internal` so the getter and enforcement never diverge.
+pub fn set_max_vouchers_internal(env: &Env, value: u32) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::MaxVouchersPerBorrower, &value);
 
-    /// Issue #2254: Set the protocol-wide threat level. Admin approval required.
-    ///
-    /// Raising the threat level gates operations through
-    /// `helpers::require_graduated_response`.
-    pub fn set_threat_level(
-        env: Env,
-        admin_signers: Vec<Address>,
-        level: helpers::ThreatLevel,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        helpers::set_threat_level(&env, level);
-        Ok(())
+    if let Some(mut cfg) = env.storage().instance().get::<DataKey, Config>(&DataKey::Config) {
+        cfg.max_vouchers = value;
+        env.storage().instance().set(&DataKey::Config, &cfg);
     }
+}
 
-    /// Issue #2254: Read the current protocol threat level.
-    pub fn get_threat_level(env: Env) -> helpers::ThreatLevel {
-        helpers::get_threat_level(&env)
-    }
-
-    /// Issue #2254: Set the oracle price used by graduated-response checks.
-    /// Admin approval required.
-    pub fn set_oracle_price(
-        env: Env,
-        admin_signers: Vec<Address>,
-        price: i128,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        helpers::set_oracle_price(&env, price);
-        Ok(())
-    }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // Issue #2255: Quorum slice failover ABI
-    // ─────────────────────────────────────────────────────────────────────────
-
-    /// Issue #2255: Enable automatic failover for a quorum slice. Admin approval required.
-    pub fn enable_automatic_failover(
-        env: Env,
-        admin_signers: Vec<Address>,
-        slice_id: Address,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        quorum_slice_failover::enable_automatic_failover(&env, &slice_id)
-    }
-
-    /// Issue #2255: Detect a failing slice and perform failover if required.
-    /// Admin approval required.
-    pub fn detect_and_failover(
-        env: Env,
-        admin_signers: Vec<Address>,
-        slice_id: Address,
-    ) -> Result<bool, ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        quorum_slice_failover::detect_and_failover(&env, &slice_id)
-    }
-
-    /// Issue #2255: Manually trigger a failover condition for a slice.
-    /// Admin approval required.
-    pub fn trigger_failover_condition(
-        env: Env,
-        admin_signers: Vec<Address>,
-        slice_id: Address,
-        reason: String,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        quorum_slice_failover::trigger_failover_condition(&env, &slice_id, reason)
-    }
-
-    /// Issue #2255: Read the failover history for a slice.
-    pub fn get_failover_history(
-        env: Env,
-        slice_id: Address,
-    ) -> Vec<quorum_slice_failover::FailoverEvent> {
-        quorum_slice_failover::get_failover_history(&env, &slice_id)
-    }
-
-    /// Issue #2255: Record a failover event for a slice. Admin approval required.
-    pub fn track_failover_event(
-        env: Env,
-        admin_signers: Vec<Address>,
-        slice_id: Address,
-        event: quorum_slice_failover::FailoverEvent,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        quorum_slice_failover::track_failover_event(&env, &slice_id, event)
-    }
-
-    /// Issue #2255: Recover a slice from failover. Admin approval required.
-    pub fn recover_from_failover(
-        env: Env,
-        admin_signers: Vec<Address>,
-        slice_id: Address,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        quorum_slice_failover::recover_from_failover(&env, &slice_id)
-    }
-
-    /// Issue #2255: Whether a slice is currently in failover.
-    pub fn is_slice_in_failover(env: Env, slice_id: Address) -> bool {
-        quorum_slice_failover::is_slice_in_failover(&env, &slice_id)
-    }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // Issue #2256: Credential tamper detection ABI
-    //
-    // Forensic history format: `get_forensic_history` returns a `Vec` of
-    // `TamperAlert` records ordered oldest-first. Each record contains the
-    // credential id, the detected tamper kind, the offending metadata version,
-    // the timestamp at which the alert was recorded, and the actor that
-    // recorded it. Records are append-only and never mutated.
-    // ─────────────────────────────────────────────────────────────────────────
-
-    /// Issue #2256: Create versioned metadata for a credential. Caller must authorize.
-    pub fn create_versioned_metadata(
-        env: Env,
-        credential_id: Address,
-        metadata: Bytes,
-    ) -> Result<u32, ContractError> {
-        credential_id.require_auth();
-        credential_tamper_detection::create_versioned_metadata(&env, &credential_id, metadata)
-    }
-
-    /// Issue #2256: Detect tampering in a credential's metadata.
-    pub fn detect_metadata_tampering(
-        env: Env,
-        credential_id: Address,
-    ) -> Result<bool, ContractError> {
-        credential_tamper_detection::detect_metadata_tampering(&env, &credential_id)
-    }
-
-    /// Issue #2256: Update a credential's metadata, recording a new version.
-    /// Caller must authorize.
-    pub fn update_metadata(
-        env: Env,
-        credential_id: Address,
-        metadata: Bytes,
-    ) -> Result<u32, ContractError> {
-        credential_id.require_auth();
-        credential_tamper_detection::update_metadata(&env, &credential_id, metadata)
-    }
-
-    /// Issue #2256: Record a tamper alert for a credential. Admin approval required.
-    pub fn record_tamper_alert(
-        env: Env,
-        admin_signers: Vec<Address>,
-        credential_id: Address,
-        alert: credential_tamper_detection::TamperAlert,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        credential_tamper_detection::record_tamper_alert(&env, &credential_id, alert)
-    }
-
-    /// Issue #2256: Read the forensic history for a credential.
-    ///
-    /// Returns append-only `TamperAlert` records ordered oldest-first.
-    pub fn get_forensic_history(
-        env: Env,
-        credential_id: Address,
-    ) -> Vec<credential_tamper_detection::TamperAlert> {
-        credential_tamper_detection::get_forensic_history(&env, &credential_id)
-    }
-
-    /// Issue #2256: Verify the integrity of a credential's metadata.
-    pub fn verify_metadata_integrity(
-        env: Env,
-        credential_id: Address,
-    ) -> Result<bool, ContractError> {
-        credential_tamper_detection::verify_metadata_integrity(&env, &credential_id)
-    }
-
-    /// Issue #2256: Paginated read of a credential's metadata version history.
-    pub fn get_version_history_page(
-        env: Env,
-        credential_id: Address,
-        offset: u32,
-        limit: u32,
-    ) -> Vec<credential_tamper_detection::MetadataVersion> {
-        credential_tamper_detection::get_version_history_page(&env, &credential_id, offset, limit)
-    }
+/// Issue #2228: Canonical read of `max_vouchers_per_loan`.
+pub fn get_max_vouchers_internal(env: &Env) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MaxVouchersPerBorrower)
+        .unwrap_or_else(|| {
+            env.storage()
+                .instance()
+                .get::<DataKey, Config>(&DataKey::Config)
+                .map(|c| c.max_vouchers)
+                .unwrap_or(DEFAULT_MAX_VOUCHERS)
+        })
 }
 
 // Issue #2008: property-based and invariant test files were never compiled, so
@@ -5782,4 +5640,4 @@ mod property_based_invariants_test;
 mod invariants_test;
 
 #[cfg(test)]
-mod issue_2253_2256_abi_test;
+mod issue_2237_2238_2239_test;

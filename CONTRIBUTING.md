@@ -56,6 +56,28 @@ cargo test -- --nocapture
 
 If you are adding a new feature, please include corresponding test cases in `src/lib.rs`.
 
+### Mutation testing
+
+Mutation testing checks that the tests actually catch logic changes. The scope is defined in `mutants.toml`, and the target kill rate is at least 80% (see `docs/mutation-testing.md`). It is slow, so it is not part of every PR. It runs weekly in CI (`.github/workflows/mutation-testing.yml`), and the score appears in the job summary.
+
+To run it locally:
+
+```bash
+cargo install cargo-mutants --locked   # one time
+make mutation-test                     # or: bash scripts/run_mutation_testing.sh
+```
+
+Results are written to `mutants.out/`, including `outcomes.json`.
+
+### Python script tests
+
+Tests for the helper scripts in `scripts/` run in CI with `pytest scripts/`. To run them locally from the repository root:
+
+```bash
+pip install pytest stellar-sdk
+PYTHONPATH=. python -m pytest scripts/
+```
+
 ## 🗂️ Cache Modules
 
 The canonical cache module is `src/cache.rs`. It is compiled into the contract (`pub mod cache` in `src/lib.rs`) and provides the on-chain yield cache used by `src/loan.rs`.

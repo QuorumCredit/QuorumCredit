@@ -1,0 +1,76 @@
+name: Mutation Testing
+
+# Runs scripts/run_mutation_testing.sh (cargo-mutants over the scope in
+# mutants.toml) on a schedule and on demand. It is too slow for every PR, so
+# results are published as a job summary and a downloadable artifact.
+on:
+  schedule:
+    - cron: "0 3 * * 0" # Sundays 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mutation-testing:
+    name: cargo-mutants kill rate
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@cargo-mutants
+
+      - name: Run mutation testing
+        id: mutants
+        # cargo-mutants exits non-zero when mutants survive; the score is
+        # reported below either way, so do not fail the job on that alone.
+        continue-on-error: true
+        run: bash scripts/run_mutation_testing.sh
+
+      - name: Publish mutation score
+        if: always()
+        run: |
+          OUT=mutants.out/outcomes.json
+          if [[ ! -f "$OUT" ]]; then
+            echo "::error::No $OUT produced; mutation run did not complete" >&2
+            echo "### Mutation testing: no results produced" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          CAUGHT=$(jq -r '.caught // 0' "$OUT")
+          MISSED=$(jq -r '.missed // 0' "$OUT")
+          TIMEOUT=$(jq -r '.timeout // 0' "$OUT")
+          UNVIABLE=$(jq -r '.unviable // 0' "$OUT")
+          DENOM=$((CAUGHT + TIMEOUT + MISSED))
+          if [[ "$DENOM" -eq 0 ]]; then
+            SCORE="n/a"
+          else
+            SCORE=$(awk -v k=$((CAUGHT + TIMEOUT)) -v d="$DENOM" 'BEGIN { printf "%.1f%%", 100 * k / d }')
+          fi
+          {
+            echo "### Mutation testing"
+            echo ""
+            echo "| Metric | Value |"
+            echo "|---|---|"
+            echo "| Kill rate (caught + timeout / viable) | $SCORE |"
+            echo "| Caught | $CAUGHT |"
+            echo "| Timeout | $TIMEOUT |"
+            echo "| Missed (survived) | $MISSED |"
+            echo "| Unviable (excluded) | $UNVIABLE |"
+            echo ""
+            echo "Target: at least 80% (see docs/mutation-testing.md)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Kill rate: $SCORE (caught=$CAUGHT timeout=$TIMEOUT missed=$MISSED unviable=$UNVIABLE)"
+
+      - name: Upload mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-testing-report
+          path: mutants.out/
+          if-no-files-found: warn

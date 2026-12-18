@@ -23,6 +23,9 @@
 
 set -euo pipefail
 
+# shellcheck source=lib/curl-opts.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/curl-opts.sh"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WASM_PATH="$PROJECT_ROOT/target/wasm32-unknown-unknown/release/quorum_credit.wasm"
@@ -143,7 +146,7 @@ BORROWER_ADDRESS=$(stellar keys address borrower_$$ 2>/dev/null || \
 # Fund test accounts via Friendbot (testnet only)
 if [ "$NETWORK" = "testnet" ]; then
     for addr in "$VOUCHER_ADDRESS" "$BORROWER_ADDRESS"; do
-        curl -sf "https://friendbot.stellar.org?addr=$addr" > /dev/null || true
+        curl "${CURL_OPTS[@]}" -sf "https://friendbot.stellar.org?addr=$addr" > /dev/null || fail "friendbot funding failed for $addr"
     done
 fi
 
@@ -269,7 +272,7 @@ BORROWER2_ADDRESS=$(stellar keys address borrower2_$$ 2>/dev/null || \
     stellar keys public-key --secret-key "$BORROWER2_SECRET_KEY" 2>/dev/null || echo "")
 
 if [ "$NETWORK" = "testnet" ]; then
-    curl -sf "https://friendbot.stellar.org?addr=$BORROWER2_ADDRESS" > /dev/null || true
+    curl "${CURL_OPTS[@]}" -sf "https://friendbot.stellar.org?addr=$BORROWER2_ADDRESS" > /dev/null || fail "friendbot funding failed for borrower2"
 fi
 
 VOUCHER2_SECRET_KEY="${VOUCHER2_SECRET_KEY:-$(stellar keys generate --no-fund --network "$NETWORK" voucher2_$$ 2>/dev/null | grep -oP 'S[A-Z0-9]{55}' | head -1)}"
@@ -277,7 +280,7 @@ VOUCHER2_ADDRESS=$(stellar keys address voucher2_$$ 2>/dev/null || \
     stellar keys public-key --secret-key "$VOUCHER2_SECRET_KEY" 2>/dev/null || echo "")
 
 if [ "$NETWORK" = "testnet" ]; then
-    curl -sf "https://friendbot.stellar.org?addr=$VOUCHER2_ADDRESS" > /dev/null || true
+    curl "${CURL_OPTS[@]}" -sf "https://friendbot.stellar.org?addr=$VOUCHER2_ADDRESS" > /dev/null || fail "friendbot funding failed for voucher2"
 fi
 
 sleep 65  # Wait past MIN_VOUCH_AGE
@@ -344,7 +347,7 @@ stellar contract invoke \
     --source "$ADMIN_ADDRESS" \
     -- \
     --admin_signers "[\"$ADMIN_ADDRESS\"]" \
-    --fee_bps 100 > /dev/null 2>&1 || true  # skip if function not available
+    --fee_bps 100 > /dev/null 2>&1 || echo "[SKIP] set_protocol_fee not available in this build"  # optional function
 
 FEE_TREASURY=$(stellar contract invoke \
     --id "$CONTRACT_ID" \

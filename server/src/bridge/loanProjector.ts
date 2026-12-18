@@ -13,8 +13,38 @@ import type { IndexedEvent, LoanRecord } from "../types.js";
  * the projector falls back to a synthetic id derived from the borrower address so that
  * existing indexed history continues to render without data loss.
  */
+/** Default time a terminal (Repaid / Defaulted) loan is kept after it closes: 24 hours. */
+export const DEFAULT_TERMINAL_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+export interface LoanProjectorOptions {
+  /**
+   * How long a terminal loan stays queryable after it closes, measured against the
+   * ledger-close time of the event that closed it. Older terminal loans are evicted.
+   */
+  terminalRetentionMs?: number;
+}
+
 export class LoanProjector {
   private readonly byLoanId = new Map<string, LoanRecord>();
+  /** Keys of loans that are still Active, grouped by borrower. Only active loans are indexed. */
+  private readonly activeByBorrower = new Map<string, Set<string>>();
+  /**
+   * Terminal loan keys mapped to the close time (ms). Map iteration order is insertion
+   * order, so the oldest entries sit at the front and eviction can stop at the first
+   * entry still inside the retention window.
+   */
+  private readonly terminalAt = new Map<string, number>();
+  private readonly terminalRetentionMs: number;
+  private latestEventMs = 0;
+
+  constructor(opts: LoanProjectorOptions = {}) {
+    this.terminalRetentionMs = Math.max(0, opts.terminalRetentionMs ?? DEFAULT_TERMINAL_RETENTION_MS);
+  }
+
+  /** Number of loan records currently held in memory (active plus retained terminal loans). */
+  get size(): number {
+    return this.byLoanId.size;
+  }
 
   applyEvent(event: IndexedEvent): LoanRecord | null {
     if (event.category !== "loan") return null;
@@ -54,32 +84,83 @@ export class LoanProjector {
     const updated = applyLoanFields(base, event, num);
     if (!updated) return null;
 
+    const eventMs = Date.parse(event.ledgerClosedAt);
+    if (Number.isFinite(eventMs) && eventMs > this.latestEventMs) this.latestEventMs = eventMs;
+
     this.byLoanId.set(loanKey, updated);
+    this.updateIndexes(loanKey, updated);
+    this.evictExpiredTerminal();
     return updated;
   }
 
   /**
-   * Returns all projected LoanRecords across all loan IDs.
+   * Returns all retained LoanRecords (active loans plus terminal loans still inside
+   * the retention window).
    */
   getAll(): LoanRecord[] {
     return Array.from(this.byLoanId.values());
   }
 
   /**
-   * Returns the LoanRecord for a given borrower address. Searches across all
-   * tracked loans to support the case where a borrower has (or has had) multiple
-   * loans. Returns the first match found (most recently inserted order is
-   * Map insertion order).
+   * Returns the LoanRecord for a given borrower address. Active loans are preferred;
+   * when a borrower has no active loan, the most recent retained terminal loan is
+   * returned. Returns undefined once every loan for the borrower has been evicted.
    */
   get(borrower: string): LoanRecord | undefined {
-    for (const record of this.byLoanId.values()) {
-      if (record.borrower === borrower) {
-        return record;
+    const active = this.activeByBorrower.get(borrower);
+    if (active) {
+      for (const key of active) {
+        const record = this.byLoanId.get(key);
+        if (record) return record;
       }
     }
-    return undefined;
+    let found: LoanRecord | undefined;
+    let foundClosedAt = -Infinity;
+    for (const [key, record] of this.byLoanId) {
+      if (record.borrower !== borrower) continue;
+      const closedAt = this.terminalAt.get(key) ?? -Infinity;
+      if (!found || closedAt >= foundClosedAt) {
+        found = record;
+        foundClosedAt = closedAt;
+      }
+    }
+    return found;
+  }
+
+  private updateIndexes(key: string, record: LoanRecord): void {
+    if (record.status === "Active") {
+      let keys = this.activeByBorrower.get(record.borrower);
+      if (!keys) {
+        keys = new Set();
+        this.activeByBorrower.set(record.borrower, keys);
+      }
+      keys.add(key);
+      this.terminalAt.delete(key);
+      return;
+    }
+
+    const keys = this.activeByBorrower.get(record.borrower);
+    if (keys) {
+      keys.delete(key);
+      if (keys.size === 0) this.activeByBorrower.delete(record.borrower);
+    }
+    if (record.status === "Repaid" || record.status === "Defaulted") {
+      // Re-insert so the map stays ordered by close time.
+      this.terminalAt.delete(key);
+      this.terminalAt.set(key, this.latestEventMs);
+    }
+  }
+
+  private evictExpiredTerminal(): void {
+    const cutoff = this.latestEventMs - this.terminalRetentionMs;
+    for (const [key, closedAt] of this.terminalAt) {
+      if (closedAt > cutoff) break;
+      this.terminalAt.delete(key);
+      this.byLoanId.delete(key);
+    }
   }
 }
+
 
 function applyLoanFields(
   base: LoanRecord,

@@ -4,7 +4,7 @@
  * Provides document verification, fraud detection, and re-verification scheduling.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { assessFraudRisk, type FraudAssessment } from "../verification/fraudModel.js";
 
 /** Issue #1776: holder and issuer activity supplied by the caller. Omitted values count as zero. */
@@ -47,13 +47,25 @@ export interface ReVerificationSchedule {
   reason?: string;
 }
 
-class IdentityVerificationService {
+/**
+ * Issue #2289: challenge ids are bearer-like (the complete endpoint accepts the
+ * id alone), so they are unguessable random tokens. Only a SHA-256 digest of
+ * the id is kept as the map key, so the in-memory store never holds a usable id.
+ */
+function newChallengeId(): string {
+  return `ch_${randomBytes(24).toString("base64url")}`;
+}
+
+function challengeKey(challengeId: string): string {
+  return createHash("sha256").update(challengeId).digest("hex");
+}
+
+export class IdentityVerificationService {
   private documentVerifications = new Map<string, DocumentVerification[]>();
   private verificationChallenges = new Map<string, VerificationChallenge>();
   private reVerificationSchedules = new Map<string, ReVerificationSchedule>();
   /** Issue #1776: latest advisory fraud assessment per credential. */
   private fraudAssessments = new Map<string, FraudAssessment>();
-  private challengeCounter = 0;
 
   /**
    * Compute SHA256 hash of document for comparison
@@ -149,7 +161,7 @@ class IdentityVerificationService {
     challengeType: VerificationChallenge["challengeType"],
     metadata?: Record<string, unknown>
   ): VerificationChallenge {
-    const challengeId = `ch_${++this.challengeCounter}_${Date.now()}`;
+    const challengeId = newChallengeId();
 
     const challenge: VerificationChallenge = {
       challengeId,
@@ -161,7 +173,7 @@ class IdentityVerificationService {
       metadata: metadata || {},
     };
 
-    this.verificationChallenges.set(challengeId, challenge);
+    this.verificationChallenges.set(challengeKey(challengeId), challenge);
     return challenge;
   }
 
@@ -173,7 +185,7 @@ class IdentityVerificationService {
     passed: boolean,
     metadata?: Record<string, unknown>
   ): VerificationChallenge | undefined {
-    const challenge = this.verificationChallenges.get(challengeId);
+    const challenge = this.verificationChallenges.get(challengeKey(challengeId));
     if (!challenge) return undefined;
 
     challenge.status = passed ? "passed" : "failed";
@@ -189,7 +201,7 @@ class IdentityVerificationService {
    * Get verification challenge by ID
    */
   getChallenge(challengeId: string): VerificationChallenge | undefined {
-    return this.verificationChallenges.get(challengeId);
+    return this.verificationChallenges.get(challengeKey(challengeId));
   }
 
   /**

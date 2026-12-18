@@ -12,6 +12,18 @@
       "groupName": "observability stack",
       "dependencyDashboardApproval": true,
       "labels": ["dependencies", "observability"]
+    },
+    {
+      "description": "Elastic stack images move together: elasticsearch, logstash and kibana stay on the same 8.x release in one grouped update. Review still applies (inherits dependencyDashboardApproval from the observability rule above).",
+      "matchFileNames": ["docker-compose.observability.yml"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": [
+        "docker.elastic.co/elasticsearch/elasticsearch",
+        "docker.elastic.co/logstash/logstash",
+        "docker.elastic.co/kibana/kibana"
+      ],
+      "groupName": "elastic stack",
+      "labels": ["dependencies", "observability", "security"]
     }
   ]
 }

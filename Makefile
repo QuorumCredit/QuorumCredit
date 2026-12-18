@@ -1,4 +1,4 @@
-.PHONY: build test test-server test-dashboard test-all generate-sdk check-sdk deploy-testnet deploy-mainnet indexer indexer-test check-contract-dups
+.PHONY: build test test-server test-dashboard test-all mutation-test generate-sdk check-sdk deploy-testnet deploy-mainnet indexer indexer-test check-contract-dups
 
 check-contract-dups:
 	python3 scripts/check_contract_duplicate_fns.py src/lib.rs
@@ -48,6 +48,11 @@ test-dashboard:
 ## Every suite: contract + server + dashboard (issue #2009).
 ## `make test` stays contract-only so it remains fast; use this for a full local check.
 test-all: test test-server test-dashboard
+
+## Mutation testing over the scope in mutants.toml (slow; runs weekly in CI
+## via .github/workflows/mutation-testing.yml). Results: mutants.out/
+mutation-test:
+	bash scripts/run_mutation_testing.sh
 
 ## Deploy to Stellar testnet
 deploy-testnet:
