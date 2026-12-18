@@ -291,10 +291,95 @@ pub fn upgrade(env: Env, admin_signers: Vec<Address>, new_wasm_hash: BytesN<32>)
     if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::Upgrade) {
         panic_with_error!(&env, err);
     }
+
+    // Record the previous version as a rollback snapshot before applying the upgrade.
+    let previous_version: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::ContractVersion)
+        .unwrap_or(0);
+
+    let snapshot_index: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::RollbackSnapshotCount)
+        .unwrap_or(0);
+    env.storage().instance().set(
+        &DataKey::RollbackSnapshot(snapshot_index),
+        &crate::types::RollbackSnapshot {
+            version: previous_version,
+            wasm_hash: new_wasm_hash.clone(),
+            timestamp: env.ledger().timestamp(),
+        },
+    );
+    env.storage()
+        .instance()
+        .set(&DataKey::RollbackSnapshotCount, &(snapshot_index + 1));
+
+    // Advance the contract version and append to the on-chain version history.
+    let new_version = previous_version.saturating_add(1);
+    env.storage()
+        .instance()
+        .set(&DataKey::ContractVersion, &new_version);
+
+    let history_count: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::ContractVersionHistoryCount)
+        .unwrap_or(0);
+    env.storage().instance().set(
+        &DataKey::ContractVersionHistory(history_count),
+        &crate::types::ContractVersionRecord {
+            version: new_version,
+            wasm_hash: new_wasm_hash.clone(),
+            timestamp: env.ledger().timestamp(),
+        },
+    );
+    env.storage()
+        .instance()
+        .set(&DataKey::ContractVersionHistoryCount, &(history_count + 1));
+
     env.deployer()
         .update_current_contract_wasm(new_wasm_hash.clone());
     env.events()
         .publish((symbol_short!("upgrade"),), new_wasm_hash);
+}
+
+/// Return the current on-chain contract version (0 if never upgraded).
+pub fn get_contract_version(env: Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ContractVersion)
+        .unwrap_or(0)
+}
+
+/// Return the number of recorded contract version history entries.
+pub fn get_contract_version_history_count(env: Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ContractVersionHistoryCount)
+        .unwrap_or(0)
+}
+
+/// Return the contract version history entry at `index`, if present.
+pub fn get_contract_version_history(
+    env: Env,
+    index: u32,
+) -> Option<crate::types::ContractVersionRecord> {
+    env.storage()
+        .instance()
+        .get(&DataKey::ContractVersionHistory(index))
+}
+
+/// Return the rollback snapshot at `index`, or `RollbackSnapshotNotFound`.
+pub fn get_rollback_snapshot(
+    env: Env,
+    index: u32,
+) -> Result<crate::types::RollbackSnapshot, ContractError> {
+    env.storage()
+        .instance()
+        .get(&DataKey::RollbackSnapshot(index))
+        .ok_or(ContractError::RollbackSnapshotNotFound)
 }
 
 pub fn pause(env: Env, admin_signers: Vec<Address>) {
