@@ -24,6 +24,30 @@ export interface ReputationDecayConfig {
   floor: number;
 }
 
+/**
+ * Rules every attestor assignment must satisfy (#2299). `minMembers` is the smallest
+ * number of attestors in a slice. `minScore` is the smallest quorum difficulty score
+ * (0-100) that `scoreSlice` assigns to the slice.
+ */
+export interface AssignmentPolicy {
+  minMembers: number;
+  minScore: number;
+}
+
+export type AssignmentPolicyCheck = { ok: true } | { ok: false; reason: string };
+
+export const DEFAULT_ASSIGNMENT_POLICY: AssignmentPolicy = { minMembers: 1, minScore: 0 };
+
+/** Throws a RangeError when the policy cannot be enforced. */
+export function validateAssignmentPolicy(policy: AssignmentPolicy): void {
+  if (!Number.isInteger(policy.minMembers) || policy.minMembers < 1) {
+    throw new RangeError("minMembers must be a positive integer");
+  }
+  if (!Number.isFinite(policy.minScore) || policy.minScore < 0 || policy.minScore > 100) {
+    throw new RangeError("minScore must be between 0 and 100");
+  }
+}
+
 const DEFAULT_DECAY: ReputationDecayConfig = {
   decayPerDayBps: 50,
   floor: 100,
@@ -31,6 +55,30 @@ const DEFAULT_DECAY: ReputationDecayConfig = {
 
 export class QuorumPolicyStore {
   private readonly rateLimits = new Map<string, EndpointRateLimitConfig>();
+  private assignmentPolicy: AssignmentPolicy = { ...DEFAULT_ASSIGNMENT_POLICY };
+
+  setAssignmentPolicy(policy: AssignmentPolicy): AssignmentPolicy {
+    validateAssignmentPolicy(policy);
+    this.assignmentPolicy = { minMembers: policy.minMembers, minScore: policy.minScore };
+    return { ...this.assignmentPolicy };
+  }
+
+  getAssignmentPolicy(): AssignmentPolicy {
+    return { ...this.assignmentPolicy };
+  }
+
+  /** Whether a candidate slice may be assigned under the current policy. */
+  checkAssignment(members: QuorumSliceMember[]): AssignmentPolicyCheck {
+    const { minMembers, minScore } = this.assignmentPolicy;
+    if (members.length < minMembers) {
+      return { ok: false, reason: `assignment needs at least ${minMembers} attestors, got ${members.length}` };
+    }
+    const score = this.scoreSlice(members).score;
+    if (score < minScore) {
+      return { ok: false, reason: `slice quorum score ${score} is below the required ${minScore}` };
+    }
+    return { ok: true };
+  }
 
   setEndpointRateLimit(config: EndpointRateLimitConfig): EndpointRateLimitConfig {
     if (!config.endpoint.startsWith('/')) throw new Error('endpoint must start with /');

@@ -25,6 +25,27 @@ log_error() {
   echo "❌ $*" >&2
 }
 
+# Issue #2309: every probe is bounded by a timeout, and -f turns HTTP 4xx/5xx
+# into a failure so an error body that happens to contain the expected text
+# cannot pass the check.
+SMOKE_CURL_TIMEOUT="${SMOKE_CURL_TIMEOUT:-10}"
+
+# Prints the response body. Fails on connection error, timeout, or HTTP >= 400.
+fetch_body() {
+  curl -fsS --max-time "$SMOKE_CURL_TIMEOUT" "$@"
+}
+
+# Passes when the URL returns a 2xx JSON body for which the jq filter is true.
+# Usage: check_json <url> <jq-filter> [extra curl args...]
+check_json() {
+  local url=$1
+  local filter=$2
+  shift 2
+  local body
+  body=$(fetch_body "$@" "$url") || return 1
+  jq -e "$filter" >/dev/null 2>&1 <<<"$body"
+}
+
 get_service_endpoint() {
   local component=$1
   local environment=$2
@@ -54,7 +75,7 @@ run_backend_tests() {
   log_info "Running backend smoke tests..."
 
   # Test 1: API version endpoint
-  if curl "${CURL_OPTS[@]}" -s "$endpoint/api/v1/version" | grep -q '"version"'; then
+  if check_json "$endpoint/api/v1/version" 'has("version")'; then
     log_success "✓ Version endpoint responding"
   else
     log_error "✗ Version endpoint failed"
@@ -62,7 +83,7 @@ run_backend_tests() {
   fi
 
   # Test 2: Health metrics
-  if curl "${CURL_OPTS[@]}" -s "$endpoint/health/metrics" | grep -q '"uptime"'; then
+  if check_json "$endpoint/health/metrics" 'has("uptime")'; then
     log_success "✓ Metrics endpoint responding"
   else
     log_error "✗ Metrics endpoint failed"
@@ -70,9 +91,8 @@ run_backend_tests() {
   fi
 
   # Test 3: Authentication flow
-  if curl "${CURL_OPTS[@]}" -s -X POST "$endpoint/api/v1/auth/check" \
-    -H "Content-Type: application/json" \
-    -d '{}' | grep -q '"authenticated"'; then
+  if check_json "$endpoint/api/v1/auth/check" 'has("authenticated")' \
+    -X POST -H "Content-Type: application/json" -d '{}'; then
     log_success "✓ Authentication endpoint responding"
   else
     log_error "✗ Authentication endpoint failed"
@@ -80,7 +100,7 @@ run_backend_tests() {
   fi
 
   # Test 4: Database connection
-  if curl "${CURL_OPTS[@]}" -s "$endpoint/health/db" | grep -q '"status":"ok"'; then
+  if check_json "$endpoint/health/db" '.status == "ok"'; then
     log_success "✓ Database connectivity verified"
   else
     log_error "✗ Database connectivity check failed"
@@ -97,7 +117,7 @@ run_indexer_tests() {
   log_info "Running indexer smoke tests..."
 
   # Test 1: Indexer status
-  if curl "${CURL_OPTS[@]}" -s "$endpoint/status" | grep -q '"status"'; then
+  if check_json "$endpoint/status" 'has("status")'; then
     log_success "✓ Indexer status endpoint responding"
   else
     log_error "✗ Indexer status endpoint failed"
@@ -105,7 +125,7 @@ run_indexer_tests() {
   fi
 
   # Test 2: Blockchain sync status
-  if curl "${CURL_OPTS[@]}" -s "$endpoint/sync-status" | grep -q '"synced"'; then
+  if check_json "$endpoint/sync-status" 'has("synced")'; then
     log_success "✓ Sync status endpoint responding"
   else
     log_error "✗ Sync status endpoint failed"
@@ -113,7 +133,7 @@ run_indexer_tests() {
   fi
 
   # Test 3: Last indexed ledger
-  if curl "${CURL_OPTS[@]}" -s "$endpoint/ledger/latest" | grep -q '"ledger_number"'; then
+  if check_json "$endpoint/ledger/latest" 'has("ledger_number")'; then
     log_success "✓ Latest ledger endpoint responding"
   else
     log_error "✗ Latest ledger endpoint failed"
@@ -130,7 +150,7 @@ run_dashboard_tests() {
   log_info "Running dashboard smoke tests..."
 
   # Test 1: Dashboard loads
-  if curl "${CURL_OPTS[@]}" -s "$endpoint" | grep -q '<!DOCTYPE html'; then
+  if html=$(fetch_body "$endpoint") && grep -q '<!DOCTYPE html' <<<"$html"; then
     log_success "✓ Dashboard HTML loads successfully"
   else
     log_error "✗ Dashboard failed to load"
@@ -138,7 +158,7 @@ run_dashboard_tests() {
   fi
 
   # Test 2: API configuration
-  if curl "${CURL_OPTS[@]}" -s "$endpoint/config" | grep -q '"apiEndpoint"'; then
+  if check_json "$endpoint/config" 'has("apiEndpoint")'; then
     log_success "✓ API configuration endpoint responding"
   else
     log_error "✗ API configuration endpoint failed"
@@ -146,7 +166,7 @@ run_dashboard_tests() {
   fi
 
   # Test 3: Static assets
-  if curl "${CURL_OPTS[@]}" -s -I "$endpoint/static/app.js" | grep -q "200 OK"; then
+  if [[ "$(curl -sS -I -o /dev/null -w '%{http_code}' --max-time "$SMOKE_CURL_TIMEOUT" "$endpoint/static/app.js" || true)" == "200" ]]; then
     log_success "✓ Static assets serving correctly"
   else
     log_error "✗ Static assets not found"

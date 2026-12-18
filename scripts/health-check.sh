@@ -27,6 +27,18 @@ log_error() {
   echo "❌ $*" >&2
 }
 
+# Issue #2310: bound every request with a timeout (HEALTH_CURL_TIMEOUT, default 10s).
+HEALTH_CURL_TIMEOUT="${HEALTH_CURL_TIMEOUT:-10}"
+
+# Passes only when the URL returns 2xx JSON whose top-level "status" is "ok".
+# A substring match is not enough: a degraded body can contain "status":"ok".
+check_status_ok() {
+  local url=$1
+  local body
+  body=$(curl -fsS --max-time "$HEALTH_CURL_TIMEOUT" "$url") || return 1
+  jq -e '.status == "ok"' >/dev/null 2>&1 <<<"$body"
+}
+
 # Get service endpoint for the component and slot
 get_service_endpoint() {
   local component=$1
@@ -62,7 +74,7 @@ check_endpoint_health() {
 
     log_info "Health check attempt $attempt/$max_retries for $url"
 
-    if response=$(curl "${CURL_OPTS[@]}" -s -w "\n%{http_code}" "$url/health" 2>/dev/null); then
+    if response=$(curl -sS --max-time "$HEALTH_CURL_TIMEOUT" -w "\n%{http_code}" "$url/health" 2>/dev/null); then
       http_code=$(echo "$response" | tail -n1)
       body=$(echo "$response" | head -n-1)
 
@@ -93,13 +105,13 @@ check_dependencies() {
   case "$component" in
     backend)
       # Check database connectivity
-      if ! curl "${CURL_OPTS[@]}" -s "$endpoint/health/db" | grep -q '"status":"ok"'; then
+      if ! check_status_ok "$endpoint/health/db"; then
         log_error "Database health check failed"
         return 1
       fi
 
       # Check cache connectivity
-      if ! curl "${CURL_OPTS[@]}" -s "$endpoint/health/cache" | grep -q '"status":"ok"'; then
+      if ! check_status_ok "$endpoint/health/cache"; then
         log_error "Cache health check failed"
         return 1
       fi
@@ -109,7 +121,7 @@ check_dependencies() {
 
     indexer)
       # Check blockchain connectivity
-      if ! curl "${CURL_OPTS[@]}" -s "$endpoint/health/blockchain" | grep -q '"status":"ok"'; then
+      if ! check_status_ok "$endpoint/health/blockchain"; then
         log_error "Blockchain connectivity check failed"
         return 1
       fi
@@ -119,7 +131,7 @@ check_dependencies() {
 
     dashboard)
       # Check backend API connectivity
-      if ! curl "${CURL_OPTS[@]}" -s "$endpoint/health/api" | grep -q '"status":"ok"'; then
+      if ! check_status_ok "$endpoint/health/api"; then
         log_error "Backend API connectivity check failed"
         return 1
       fi
@@ -138,7 +150,10 @@ check_performance_baseline() {
   log_info "Checking performance baseline for $component..."
 
   # Measure response time
-  response_time=$(curl "${CURL_OPTS[@]}" -s -w "%{time_total}" -o /dev/null "$endpoint/health")
+  response_time=$(curl -s --max-time "$HEALTH_CURL_TIMEOUT" -w "%{time_total}" -o /dev/null "$endpoint/health") || {
+    log_error "Health endpoint did not respond within ${HEALTH_CURL_TIMEOUT}s"
+    return 1
+  }
   log_info "Health endpoint response time: ${response_time}s"
 
   # Check if response time is within acceptable range (< 1 second)

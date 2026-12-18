@@ -30,6 +30,20 @@ export class MetricsRegistry {
     this.counters.set(name, (this.counters.get(name) ?? 0) + by);
   }
 
+  /**
+   * Increment a counter with several labels, e.g.
+   * `incCounterWithLabels("qc_x_total", { key: "a", locale: "en" })`
+   * produces `qc_x_total{key="a",locale="en"}`. Label values must already be
+   * validated by the caller: they are emitted verbatim.
+   */
+  incCounterWithLabels(baseName: string, labels: Record<string, string>, by = 1): void {
+    const body = Object.entries(labels)
+      .map(([k, v]) => `${k}="${v}"`)
+      .join(",");
+    const name = `${baseName}{${body}}`;
+    this.counters.set(name, (this.counters.get(name) ?? 0) + by);
+  }
+
   setGauge(name: string, value: number): void {
     this.gauges.set(name, value);
   }

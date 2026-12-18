@@ -12,6 +12,7 @@
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "test": "vitest run",
+    "check:env-docs": "node scripts/check-env-docs.mjs",
     "test:watch": "vitest",
     "test:multi-instance": "vitest run test/multi-instance --config vitest.multi-instance.config.ts",
     "loadtest": "tsx scripts/loadtest.ts",
