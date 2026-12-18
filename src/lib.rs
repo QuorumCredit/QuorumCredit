@@ -5521,6 +5521,103 @@ impl QuorumCreditContract {
     ) -> Result<u32, ContractError> {
         audit_trail_compression::compress_audit_trail(&env, &credential_id, older_than_timestamp)
     }
+
+    // ── Issue #2249: Vouch Partial Withdrawal and Voucher Statistics ──────────
+
+    /// Issue #2249: Withdraw part of a voucher's stake without withdrawing it all.
+    ///
+    /// Requires the voucher's authorization. Applies the same queue and cooldown
+    /// rules as a full withdrawal: a withdrawal requested while a cooldown is
+    /// active is rejected, and the partial amount is queued until the cooldown
+    /// elapses before it can be claimed.
+    pub fn partial_withdraw(
+        env: Env,
+        voucher: Address,
+        borrower: Address,
+        amount: i128,
+    ) -> Result<(), ContractError> {
+        voucher.require_auth();
+        vouch::partial_withdraw(env, voucher, borrower, amount)
+    }
+
+    /// Issue #2249: Return aggregate statistics for a voucher's portfolio.
+    pub fn get_voucher_stats(env: Env, voucher: Address) -> vouch::VoucherStats {
+        vouch::get_voucher_stats(env, voucher)
+    }
+
+    /// Issue #2249: Number of rotation events recorded for a voucher.
+    pub fn get_rotation_count(env: Env, voucher: Address) -> u32 {
+        vouch::get_rotation_count(env, voucher)
+    }
+
+    /// Issue #2249: Rotation bonus currently applied to a voucher, in basis points.
+    pub fn get_rotation_bonus_bps(env: Env, voucher: Address) -> u32 {
+        vouch::get_rotation_bonus_bps(env, voucher)
+    }
+
+    /// Issue #2249: History of vouch stake splits recorded for a voucher.
+    pub fn get_vouch_split_history(
+        env: Env,
+        voucher: Address,
+    ) -> Vec<vouch::VouchSplitRecord> {
+        vouch::get_vouch_split_history(env, voucher)
+    }
+
+    // ── Issue #2250: Loan Auto-Repay Enable and Disable ───────────────────────
+
+    /// Issue #2250: Opt a borrower into automatic repayment of their loan.
+    ///
+    /// Requires the borrower's authorization. When auto-repay is enabled, the
+    /// contract attempts to pull the scheduled repayment from the borrower's
+    /// balance; if the balance is insufficient the attempt fails without
+    /// mutating loan state, leaving the loan active and the borrower responsible
+    /// for manual repayment.
+    pub fn enable_auto_repay(env: Env, borrower: Address) -> Result<(), ContractError> {
+        borrower.require_auth();
+        loan::enable_auto_repay(env, borrower)
+    }
+
+    /// Issue #2250: Opt a borrower out of automatic repayment.
+    ///
+    /// Requires the borrower's authorization. After disabling, no automatic
+    /// repayment attempts are made for the borrower's loan, regardless of
+    /// balance.
+    pub fn disable_auto_repay(env: Env, borrower: Address) -> Result<(), ContractError> {
+        borrower.require_auth();
+        loan::disable_auto_repay(env, borrower)
+    }
+
+    // ── Issue #2252: Bond Protection Read APIs ────────────────────────────────
+
+    /// Issue #2252: Read the bond record stored for `holder`.
+    ///
+    /// Returns `None` if no bond has been issued to the holder. The returned
+    /// record reflects the current stored state (principal, coverage, and
+    /// status) as of the latest mutation.
+    pub fn get_bond(
+        env: Env,
+        holder: Address,
+    ) -> Option<bond_protection::BondRecord> {
+        bond_protection::get_bond(&env, &holder)
+    }
+
+    /// Issue #2252: Read the insurance coverage attached to `holder`'s bond.
+    ///
+    /// Returns `None` if the holder has no bond or no insurance has been
+    /// attached. Values match the stored coverage state.
+    pub fn get_bond_insurance(
+        env: Env,
+        holder: Address,
+    ) -> Option<bond_protection::BondInsurance> {
+        bond_protection::get_bond_insurance(&env, &holder)
+    }
+
+    /// Issue #2252: Read the current utilization rate of `holder`'s bond, in
+    /// basis points, as derived from stored bond state. Returns `0` when the
+    /// holder has no bond.
+    pub fn get_bond_utilization_rate(env: Env, holder: Address) -> u32 {
+        bond_protection::get_bond_utilization_rate(&env, &holder)
+    }
 }
 
 // Issue #2008: property-based and invariant test files were never compiled, so
