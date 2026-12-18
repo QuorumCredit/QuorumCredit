@@ -5527,6 +5527,36 @@ impl QuorumCreditContract {
     ) -> Result<u32, ContractError> {
         audit_trail_compression::compress_audit_trail(&env, &credential_id, older_than_timestamp)
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Issue #2239: Contract versioning and rollback snapshots
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /// Issue #2239: Read the current on-chain contract version record.
+    pub fn get_contract_version(env: Env) -> Option<ContractVersion> {
+        env.storage().instance().get(&DataKey::ContractVersion)
+    }
+
+    /// Issue #2239: Read the full contract version history.
+    pub fn get_contract_version_history(env: Env) -> Vec<ContractVersion> {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistory)
+            .unwrap_or(Vec::new(&env))
+    }
+
+    /// Issue #2239: Number of recorded contract versions.
+    pub fn get_contract_version_history_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistoryCount)
+            .unwrap_or(0)
+    }
+
+    /// Issue #2239: Read the most recent admin-only rollback snapshot.
+    pub fn get_rollback_snapshot(env: Env) -> Option<RollbackSnapshot> {
+        env.storage().instance().get(&DataKey::RollbackSnapshot)
+    }
 }
 
 // Issue #2008: property-based and invariant test files were never compiled, so
@@ -5537,3 +5567,6 @@ mod property_based_test;
 mod property_based_invariants_test;
 #[cfg(test)]
 mod invariants_test;
+
+#[cfg(test)]
+mod issue_2237_2238_2239_test;
