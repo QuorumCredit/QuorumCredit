@@ -787,7 +787,19 @@ pub enum DataKey {
     AuctionBid(u64, Address),
     /// auction_id → AuctionSettlement
     AuctionSettlement(u64),
-    
+
+    // ── Issue #1628: Proof-of-work admission control ─────────────────────────
+    /// Current proof-of-work difficulty (u32)
+    ProofOfWorkDifficulty,
+    /// Rolling history of (timestamp, old_difficulty, new_difficulty)
+    ProofOfWorkDifficultyHistory,
+    /// (holder, nonce) → true once a proof-of-work nonce has been consumed
+    ProofOfWorkNonceUsed(Address, u64),
+    /// Operations counted since the last difficulty adjustment (u32)
+    ProofOfWorkOperationCount,
+    /// Ledger timestamp of the last difficulty adjustment (u64)
+    ProofOfWorkLastAdjustment,
+
     // ── Issue #978: Liquidity Farming ─────────────────────────────────────
     /// pool_id → LiquidityFarmPool
     FarmPool(u64),
