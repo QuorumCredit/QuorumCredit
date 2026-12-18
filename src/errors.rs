@@ -285,6 +285,38 @@ pub fn contract_error_meta(env: &Env, err: ContractError) -> (String, String) {
             String::from_str(env, "ProposalAlreadyFinalized"),
             String::from_str(env, "Governance proposal has already been finalized."),
         ),
+        ContractError::ProposalAlreadyApproved => (
+            String::from_str(env, "ProposalAlreadyApproved"),
+            String::from_str(env, "Governance proposal has already been approved."),
+        ),
+        ContractError::InvalidGovernanceAction => (
+            String::from_str(env, "InvalidGovernanceAction"),
+            String::from_str(env, "Governance action is invalid or not supported."),
+        ),
+        ContractError::GradualUnstakeNotFound => (
+            String::from_str(env, "GradualUnstakeNotFound"),
+            String::from_str(env, "No gradual-unstake schedule found for this voucher/borrower pair."),
+        ),
+        ContractError::GradualUnstakeAlreadyActive => (
+            String::from_str(env, "GradualUnstakeAlreadyActive"),
+            String::from_str(env, "A gradual-unstake schedule is already active for this voucher/borrower pair."),
+        ),
+        ContractError::GradualUnstakeNotDue => (
+            String::from_str(env, "GradualUnstakeNotDue"),
+            String::from_str(env, "The next gradual-unstake instalment is not yet due."),
+        ),
+        ContractError::CreditScoreNotFound => (
+            String::from_str(env, "CreditScoreNotFound"),
+            String::from_str(env, "No credit score found for this borrower."),
+        ),
+        ContractError::InvalidCreditTier => (
+            String::from_str(env, "InvalidCreditTier"),
+            String::from_str(env, "Invalid credit score tier. Use a tier in the documented valid range."),
+        ),
+        ContractError::ReferralCodeNotFound => (
+            String::from_str(env, "ReferralCodeNotFound"),
+            String::from_str(env, "Referral code not found or does not correspond to any registered referrer."),
+        ),
         ContractError::InvalidThreshold => (
             String::from_str(env, "InvalidThreshold"),
             String::from_str(env, "Invalid credential multi-signature threshold. Must be > 0 and <= number of signers."),

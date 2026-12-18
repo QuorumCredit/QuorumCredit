@@ -189,6 +189,23 @@ cargo test test_repay_gives_voucher_yield
 
 ---
 
+## Error Reference
+
+The contract returns typed `ContractError` variants for invalid operations. The following errors are returned from their respective code paths:
+
+| Error Variant | Returned When |
+|---|---|
+| `ProposalAlreadyApproved` | A governance proposal that has already been approved is approved again |
+| `InvalidGovernanceAction` | A governance action is malformed or not permitted |
+| `GradualUnstakeNotFound` | A gradual-unstake request is looked up but does not exist |
+| `GradualUnstakeAlreadyActive` | A new gradual-unstake is started while one is already active for the account |
+| `GradualUnstakeNotDue` | A gradual-unstake is claimed before its unlock time |
+| `CreditScoreNotFound` | A credit score is requested for an account with no recorded score |
+| `InvalidCreditTier` | A credit tier is set to a value outside the allowed range |
+| `ReferralCodeNotFound` | A referral code is looked up but does not exist |
+
+---
+
 ## Deployment
 
 ### Security: Deployer-Gated Initialization
