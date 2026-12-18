@@ -5792,6 +5792,109 @@ pub fn get_max_vouchers_internal(env: &Env) -> u32 {
         })
 }
 
+// ── Issue #2261: SBT attribute evolution reachable through the contract ABI ───
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2261 — Current versioned value of an SBT attribute.
+    /// Returns `SbtAttributeNotFound` if the attribute was never written.
+    pub fn get_sbt_attribute(
+        env: Env,
+        sbt_id: u64,
+        attribute: Bytes,
+    ) -> Result<sbt_attribute_evolution::SbtAttributeRecord, ContractError> {
+        sbt_attribute_evolution::get_sbt_attribute(&env, sbt_id, attribute)
+    }
+
+    /// Issue #2261 — Bounded version history of an SBT attribute, oldest first.
+    /// Returns `SbtAttributeNotFound` if the attribute was never written.
+    pub fn get_sbt_attribute_history(
+        env: Env,
+        sbt_id: u64,
+        attribute: Bytes,
+    ) -> Result<Vec<sbt_attribute_evolution::SbtAttributeHistoryEntry>, ContractError> {
+        sbt_attribute_evolution::get_sbt_attribute_history(&env, sbt_id, attribute)
+    }
+}
+
+#[cfg(test)]
+mod sbt_attribute_abi_test;
+
+// ── Issue #2262: SBT reputation history reachable through the contract ABI ───
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2262 — Decay-adjusted reputation score for an SBT holder (floored at 0).
+    pub fn get_holder_reputation(env: Env, holder: Address) -> i64 {
+        sbt_reputation::get_holder_reputation(&env, holder)
+    }
+
+    /// Issue #2262 — Bounded reputation history for an SBT holder, oldest first.
+    pub fn get_reputation_history(
+        env: Env,
+        holder: Address,
+    ) -> Vec<sbt_reputation::ReputationHistoryEntry> {
+        sbt_reputation::get_reputation_history(&env, holder)
+    }
+}
+
+#[cfg(test)]
+mod sbt_reputation_abi_test;
+
+// ── Issue #2263: SBT lineage reachable through the contract ABI ──────────────
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2263 — Lineage record for an SBT, or `None` if none was registered.
+    pub fn get_sbt_lineage_node(env: Env, sbt_id: u64) -> Option<sbt_lineage::SbtLineageNode> {
+        sbt_lineage::get_sbt_lineage_node(&env, sbt_id)
+    }
+
+    /// Issue #2263 — Ancestor chain for an SBT, starting at `sbt_id` and ending at the root.
+    /// An SBT with no lineage record returns just `[sbt_id]`.
+    pub fn trace_sbt_lineage(env: Env, sbt_id: u64) -> Vec<u64> {
+        sbt_lineage::trace_sbt_lineage(&env, sbt_id)
+    }
+}
+
+#[cfg(test)]
+mod sbt_lineage_abi_test;
+
+// ── Issue #2264: SBT staking reachable through the contract ABI ──────────────
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2264 — Stake record for `(holder, sbt_id)`, or `None` if never staked.
+    pub fn get_sbt_stake(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+    ) -> Option<sbt_staking::SbtStakeRecord> {
+        sbt_staking::get_sbt_stake(&env, holder, sbt_id)
+    }
+
+    /// Issue #2264 — Lock `amount` against an SBT for `duration` seconds to earn a reward.
+    /// Requires the holder's authorization.
+    pub fn stake_sbt(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        amount: i128,
+        duration: u64,
+    ) -> Result<(), ContractError> {
+        sbt_staking::stake_sbt(&env, holder, sbt_id, amount, duration)
+    }
+
+    /// Issue #2264 — Unlock a matured SBT stake and pay out principal plus reward.
+    /// Requires the holder's authorization. Fails with `StakeNotUnlocked` before maturity.
+    pub fn claim_sbt_reward(env: Env, holder: Address, sbt_id: u64) -> Result<(), ContractError> {
+        sbt_staking::claim_sbt_reward(&env, holder, sbt_id)
+    }
+}
+
+#[cfg(test)]
+mod sbt_staking_abi_test;
+
 // Issue #2008: property-based and invariant test files were never compiled, so
 // `cargo test` and the invariants CI workflow silently skipped them.
 #[cfg(test)]
