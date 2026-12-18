@@ -20,6 +20,7 @@ pub mod audit_trail_compression;
 pub mod credential_batch;
 pub mod credential_rate_limit;
 pub mod credential_tamper_detection;
+pub mod quorum_slice_failover;
 pub mod credit_score;
 pub mod detection;
 pub mod cross_chain;
@@ -291,6 +292,9 @@ mod credential_rate_limit_test;
 
 #[cfg(test)]
 mod issue_2140_2141_2142_2143_test;
+
+#[cfg(test)]
+mod issue_2253_2256_abi_test;
 
 pub use errors::ContractError;
 pub use types::*;
@@ -5521,6 +5525,251 @@ impl QuorumCreditContract {
     ) -> Result<u32, ContractError> {
         audit_trail_compression::compress_audit_trail(&env, &credential_id, older_than_timestamp)
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Issue #2253: Shared nonce / replay-protection entrypoints
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /// Issue #2253: Read the next expected nonce for `actor`.
+    ///
+    /// Replay-protected operations consume a monotonically increasing nonce per
+    /// actor. Callers should read this value, sign the operation with it, and
+    /// pass it to the corresponding `*_with_nonce` entrypoint.
+    pub fn get_next_nonce(env: Env, actor: Address) -> u64 {
+        helpers::next_nonce(&env, &actor)
+    }
+
+    /// Issue #2253: Request a loan with replay protection.
+    ///
+    /// `nonce` must equal the actor's current expected nonce; it is consumed on
+    /// success and any reuse is rejected with `ContractError::InvalidNonce`.
+    pub fn request_loan_with_nonce(
+        env: Env,
+        borrower: Address,
+        amount: i128,
+        threshold: i128,
+        token: Address,
+        nonce: u64,
+    ) -> Result<(), ContractError> {
+        helpers::verify_and_consume_nonce(&env, &borrower, nonce)?;
+        helpers::require_graduated_response(&env, helpers::ThreatLevel::Elevated)?;
+        loan::request_loan(env, borrower, amount, threshold, token)
+    }
+
+    /// Issue #2253: Repay a loan with replay protection.
+    ///
+    /// `nonce` must equal the borrower's current expected nonce; it is consumed
+    /// on success and any reuse is rejected with `ContractError::InvalidNonce`.
+    pub fn repay_loan_with_nonce(
+        env: Env,
+        borrower: Address,
+        payment: i128,
+        nonce: u64,
+    ) -> Result<(), ContractError> {
+        helpers::verify_and_consume_nonce(&env, &borrower, nonce)?;
+        helpers::require_graduated_response(&env, helpers::ThreatLevel::Elevated)?;
+        loan::repay_loan(env, borrower, payment)
+    }
+
+    /// Issue #2253: Vote on a slash proposal with replay protection.
+    ///
+    /// `nonce` must equal the voucher's current expected nonce; it is consumed
+    /// on success and any reuse is rejected with `ContractError::InvalidNonce`.
+    pub fn vote_slash_with_nonce(
+        env: Env,
+        voucher: Address,
+        borrower: Address,
+        approve: bool,
+        nonce: u64,
+    ) -> Result<VoteSlashResult, ContractError> {
+        helpers::verify_and_consume_nonce(&env, &voucher, nonce)?;
+        helpers::require_graduated_response(&env, helpers::ThreatLevel::Elevated)?;
+        governance::vote_slash(env, voucher, borrower, approve)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Issue #2254: Threat-level and graduated-response gating
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /// Issue #2254: Set the protocol-wide threat level. Admin approval required.
+    ///
+    /// Raising the threat level gates operations through
+    /// `helpers::require_graduated_response`.
+    pub fn set_threat_level(
+        env: Env,
+        admin_signers: Vec<Address>,
+        level: helpers::ThreatLevel,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        helpers::set_threat_level(&env, level);
+        Ok(())
+    }
+
+    /// Issue #2254: Read the current protocol threat level.
+    pub fn get_threat_level(env: Env) -> helpers::ThreatLevel {
+        helpers::get_threat_level(&env)
+    }
+
+    /// Issue #2254: Set the oracle price used by graduated-response checks.
+    /// Admin approval required.
+    pub fn set_oracle_price(
+        env: Env,
+        admin_signers: Vec<Address>,
+        price: i128,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        helpers::set_oracle_price(&env, price);
+        Ok(())
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Issue #2255: Quorum slice failover ABI
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /// Issue #2255: Enable automatic failover for a quorum slice. Admin approval required.
+    pub fn enable_automatic_failover(
+        env: Env,
+        admin_signers: Vec<Address>,
+        slice_id: Address,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        quorum_slice_failover::enable_automatic_failover(&env, &slice_id)
+    }
+
+    /// Issue #2255: Detect a failing slice and perform failover if required.
+    /// Admin approval required.
+    pub fn detect_and_failover(
+        env: Env,
+        admin_signers: Vec<Address>,
+        slice_id: Address,
+    ) -> Result<bool, ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        quorum_slice_failover::detect_and_failover(&env, &slice_id)
+    }
+
+    /// Issue #2255: Manually trigger a failover condition for a slice.
+    /// Admin approval required.
+    pub fn trigger_failover_condition(
+        env: Env,
+        admin_signers: Vec<Address>,
+        slice_id: Address,
+        reason: String,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        quorum_slice_failover::trigger_failover_condition(&env, &slice_id, reason)
+    }
+
+    /// Issue #2255: Read the failover history for a slice.
+    pub fn get_failover_history(
+        env: Env,
+        slice_id: Address,
+    ) -> Vec<quorum_slice_failover::FailoverEvent> {
+        quorum_slice_failover::get_failover_history(&env, &slice_id)
+    }
+
+    /// Issue #2255: Record a failover event for a slice. Admin approval required.
+    pub fn track_failover_event(
+        env: Env,
+        admin_signers: Vec<Address>,
+        slice_id: Address,
+        event: quorum_slice_failover::FailoverEvent,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        quorum_slice_failover::track_failover_event(&env, &slice_id, event)
+    }
+
+    /// Issue #2255: Recover a slice from failover. Admin approval required.
+    pub fn recover_from_failover(
+        env: Env,
+        admin_signers: Vec<Address>,
+        slice_id: Address,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        quorum_slice_failover::recover_from_failover(&env, &slice_id)
+    }
+
+    /// Issue #2255: Whether a slice is currently in failover.
+    pub fn is_slice_in_failover(env: Env, slice_id: Address) -> bool {
+        quorum_slice_failover::is_slice_in_failover(&env, &slice_id)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Issue #2256: Credential tamper detection ABI
+    //
+    // Forensic history format: `get_forensic_history` returns a `Vec` of
+    // `TamperAlert` records ordered oldest-first. Each record contains the
+    // credential id, the detected tamper kind, the offending metadata version,
+    // the timestamp at which the alert was recorded, and the actor that
+    // recorded it. Records are append-only and never mutated.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /// Issue #2256: Create versioned metadata for a credential. Caller must authorize.
+    pub fn create_versioned_metadata(
+        env: Env,
+        credential_id: Address,
+        metadata: Bytes,
+    ) -> Result<u32, ContractError> {
+        credential_id.require_auth();
+        credential_tamper_detection::create_versioned_metadata(&env, &credential_id, metadata)
+    }
+
+    /// Issue #2256: Detect tampering in a credential's metadata.
+    pub fn detect_metadata_tampering(
+        env: Env,
+        credential_id: Address,
+    ) -> Result<bool, ContractError> {
+        credential_tamper_detection::detect_metadata_tampering(&env, &credential_id)
+    }
+
+    /// Issue #2256: Update a credential's metadata, recording a new version.
+    /// Caller must authorize.
+    pub fn update_metadata(
+        env: Env,
+        credential_id: Address,
+        metadata: Bytes,
+    ) -> Result<u32, ContractError> {
+        credential_id.require_auth();
+        credential_tamper_detection::update_metadata(&env, &credential_id, metadata)
+    }
+
+    /// Issue #2256: Record a tamper alert for a credential. Admin approval required.
+    pub fn record_tamper_alert(
+        env: Env,
+        admin_signers: Vec<Address>,
+        credential_id: Address,
+        alert: credential_tamper_detection::TamperAlert,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        credential_tamper_detection::record_tamper_alert(&env, &credential_id, alert)
+    }
+
+    /// Issue #2256: Read the forensic history for a credential.
+    ///
+    /// Returns append-only `TamperAlert` records ordered oldest-first.
+    pub fn get_forensic_history(
+        env: Env,
+        credential_id: Address,
+    ) -> Vec<credential_tamper_detection::TamperAlert> {
+        credential_tamper_detection::get_forensic_history(&env, &credential_id)
+    }
+
+    /// Issue #2256: Verify the integrity of a credential's metadata.
+    pub fn verify_metadata_integrity(
+        env: Env,
+        credential_id: Address,
+    ) -> Result<bool, ContractError> {
+        credential_tamper_detection::verify_metadata_integrity(&env, &credential_id)
+    }
+
+    /// Issue #2256: Paginated read of a credential's metadata version history.
+    pub fn get_version_history_page(
+        env: Env,
+        credential_id: Address,
+        offset: u32,
+        limit: u32,
+    ) -> Vec<credential_tamper_detection::MetadataVersion> {
+        credential_tamper_detection::get_version_history_page(&env, &credential_id, offset, limit)
+    }
 }
 
 // Issue #2008: property-based and invariant test files were never compiled, so
@@ -5531,3 +5780,6 @@ mod property_based_test;
 mod property_based_invariants_test;
 #[cfg(test)]
 mod invariants_test;
+
+#[cfg(test)]
+mod issue_2253_2256_abi_test;

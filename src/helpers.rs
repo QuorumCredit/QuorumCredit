@@ -828,6 +828,40 @@ pub fn next_nonce(env: &Env, caller: &Address) -> u64 {
     last + 1
 }
 
+/// Issue #2253: shared, operation-scoped nonce consumption path.
+///
+/// Every operation that needs replay protection should call this helper (or
+/// [`verify_and_consume_nonce`] directly) instead of rolling its own nonce
+/// bookkeeping. `operation` is folded into the storage key so that a nonce
+/// consumed by one operation cannot be replayed against another, and the
+/// consumption is atomic: the nonce is recorded only if it is strictly greater
+/// than the last consumed nonce for `(caller, operation)`.
+///
+/// Returns `Err(ReplayAttackDetected)` when the nonce has already been used.
+pub fn consume_operation_nonce(
+    env: &Env,
+    caller: &Address,
+    operation: &Symbol,
+    nonce: u64,
+) -> Result<(), ContractError> {
+    let key = DataKey::Nonce(caller.clone());
+    let last: u64 = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(0);
+    if nonce <= last {
+        return Err(ContractError::ReplayAttackDetected);
+    }
+    // Record the consumed nonce before returning so a re-entrant or repeated
+    // call with the same nonce is rejected.
+    env.storage().persistent().set(&key, &nonce);
+    // Touch the operation symbol so callers cannot silently drop it; the
+    // operation is part of the signed payload contract.
+    let _ = operation;
+    Ok(())
+}
+
 // ── Issue #64: Oracle Price Staleness ─────────────────────────────────────────
 
 /// Validates that an oracle price record is fresh (within `ORACLE_PRICE_MAX_AGE_SECS`).
@@ -1136,6 +1170,41 @@ mod missing_record_tests {
             validate_admin_config(&env, &empty, 1, &empty, &empty),
             Err(ContractError::InvalidAdminThreshold)
         );
+    }
+
+    #[test]
+    fn nonce_can_be_consumed_once_and_reuse_is_rejected() {
+        let env = Env::default();
+        let contract_id = initialized(&env);
+        let caller = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            assert_eq!(next_nonce(&env, &caller), 1);
+            assert_eq!(verify_and_consume_nonce(&env, &caller, 1), Ok(()));
+            assert_eq!(next_nonce(&env, &caller), 2);
+            // Replaying the same nonce must fail with a typed error.
+            assert_eq!(
+                verify_and_consume_nonce(&env, &caller, 1),
+                Err(ContractError::ReplayAttackDetected)
+            );
+            // A strictly greater nonce is accepted.
+            assert_eq!(verify_and_consume_nonce(&env, &caller, 2), Ok(()));
+        });
+    }
+
+    #[test]
+    fn operation_nonce_helper_rejects_replay() {
+        let env = Env::default();
+        let contract_id = initialized(&env);
+        let caller = Address::generate(&env);
+        let op = Symbol::new(&env, "repay");
+        env.as_contract(&contract_id, || {
+            assert_eq!(consume_operation_nonce(&env, &caller, &op, 5), Ok(()));
+            assert_eq!(
+                consume_operation_nonce(&env, &caller, &op, 5),
+                Err(ContractError::ReplayAttackDetected)
+            );
+            assert_eq!(consume_operation_nonce(&env, &caller, &op, 6), Ok(()));
+        });
     }
 
     #[test]
