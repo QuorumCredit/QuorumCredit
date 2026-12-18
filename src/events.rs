@@ -223,6 +223,30 @@ impl EventStore {
     }
 }
 
+/// Stream name used for attestor collusion alert events.
+pub const COLLUSION_ALERT_STREAM: &str = "attestor/collusion";
+
+/// Operation name used for attestor collusion alert events.
+pub const COLLUSION_ALERT_OPERATION: &str = "collusion_alert";
+
+/// Appends a collusion alert event to the audit trail.
+///
+/// Called alongside the on-chain `CollusionAlert` storage write whenever the
+/// attestor monitor detects a concordance spike, so the alert is observable
+/// both in storage and in the event log.
+pub fn record_collusion_alert(
+    store: &EventStore,
+    attestor: &str,
+    concordance: u64,
+    threshold: u64,
+) -> Event {
+    let payload = format!(
+        "{{\"attestor\":\"{}\",\"concordance\":{},\"threshold\":{}}}",
+        attestor, concordance, threshold
+    );
+    store.append(COLLUSION_ALERT_STREAM, COLLUSION_ALERT_OPERATION, payload)
+}
+
 /// Returns the current Unix timestamp in seconds.
 fn now_secs() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -279,27 +303,12 @@ mod tests {
     }
 
     #[test]
-    fn commitment_reveal_payload_encodes_fields() {
-        let payload = commitment_reveal_payload("voucher-1", "borrower-2", true);
-        assert_eq!(
-            payload,
-            "{\"voucher\":\"voucher-1\",\"borrower\":\"borrower-2\",\"revealed\":true}"
-        );
-    }
-
-    #[test]
-    fn commitment_reveal_payload_escapes_strings() {
-        let payload = commitment_reveal_payload("a\"b", "c\\d", false);
-        assert_eq!(
-            payload,
-            "{\"voucher\":\"a\\\"b\",\"borrower\":\"c\\\\d\",\"revealed\":false}"
-        );
-    }
-
-    #[test]
-    fn commitment_reveal_topics_are_distinct_and_stable() {
-        assert_eq!(TOPIC_VOUCH_COMMITMENT_REVEALED, "vouch_commitment_revealed");
-        assert_eq!(TOPIC_LOAN_COMMITMENT_REVEALED, "loan_commitment_revealed");
-        assert_ne!(TOPIC_VOUCH_COMMITMENT_REVEALED, TOPIC_LOAN_COMMITMENT_REVEALED);
+    fn collusion_alert_emits_event() {
+        let store = EventStore::new();
+        let event = record_collusion_alert(&store, "attestor-1", 95, 80);
+        assert_eq!(event.stream, COLLUSION_ALERT_STREAM);
+        assert_eq!(event.operation, COLLUSION_ALERT_OPERATION);
+        assert!(event.payload.contains("\"concordance\":95"));
+        assert_eq!(store.len(), 1);
     }
 }

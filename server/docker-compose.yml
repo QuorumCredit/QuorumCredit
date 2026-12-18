@@ -1,36 +1,59 @@
 # Local multi-instance dev/test stack: real Redis + two broadcast server replicas
 # behind no load balancer (connect to either port directly to see cross-instance
 # delivery for yourself). Not used by `npm test` — see README.md.
+#
+# Requires REDIS_PASSWORD. Copy .env.example to .env and set it before running
+# `docker compose up`. Compose refuses to start without it, so Redis never runs
+# unauthenticated (issue #2323).
 services:
   redis:
     image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in server/.env}
+    # Password is read from the environment, not written into the command line.
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    # Loopback only: other hosts on the network cannot reach Redis.
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   broadcast-a:
     build: .
     environment:
       PORT: 4000
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in server/.env}@redis:6379
       INDEXER_DB_PATH: /data/indexer.db
       INSTANCE_ID: broadcast-a
     volumes:
       - ../tools/indexer:/data:ro
     ports:
       - "4000:4000"
+    healthcheck: &broadcast-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
 
   broadcast-b:
     build: .
     environment:
       PORT: 4000
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in server/.env}@redis:6379
       INDEXER_DB_PATH: /data/indexer.db
       INSTANCE_ID: broadcast-b
     volumes:
       - ../tools/indexer:/data:ro
     ports:
       - "4001:4000"
+    healthcheck: *broadcast-healthcheck
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy

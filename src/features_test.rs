@@ -158,22 +158,40 @@ fn test_reputation_decay_partial_month_is_not_dropped() {
 }
 
 #[test]
-fn test_apply_reputation_decay_batch() {
+fn reputation_decay_batch_requires_admin_authorization() {
+    let TestSetup { env, client, admin, .. } = setup_test();
+    let borrowers = Vec::from_array(&env, [Address::generate(&env)]);
+
+    env.set_auths(&[]);
+    assert!(matches!(
+        client.try_apply_reputation_decay_batch(&borrowers),
+        Err(Err(_)) | Err(Ok(crate::ContractError::UnauthorizedCaller))
+    ));
+
+    env.mock_all_auths();
+    client.apply_reputation_decay_batch(&borrowers);
+    let auths = env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, admin);
+}
+
+#[test]
+fn reputation_decay_batch_accepts_the_limit_and_rejects_one_more() {
+    // Use the existing contract batch limit until decay has its own policy.
+    use crate::credential_batch::MAX_BATCH_OPERATIONS;
+
     let TestSetup { env, client, .. } = setup_test();
-    
-    let borrower1 = Address::generate(&env);
-    let borrower2 = Address::generate(&env);
-    let borrower3 = Address::generate(&env);
-    
-    let borrowers = Vec::from_array(&env, [borrower1, borrower2, borrower3]);
-    
-    // Apply batch decay
-    let result = client.apply_reputation_decay_batch(&borrowers);
-    assert!(result.is_ok(), "apply_reputation_decay_batch should succeed");
-    
-    // Would verify count in real integration test
-    let count = result.unwrap();
-    assert_eq!(count, 0u32, "no borrowers have scores yet, so decay count should be 0");
+    let mut borrowers = Vec::new(&env);
+    for _ in 0..MAX_BATCH_OPERATIONS {
+        borrowers.push_back(Address::generate(&env));
+    }
+    client.apply_reputation_decay_batch(&borrowers);
+
+    borrowers.push_back(Address::generate(&env));
+    assert_eq!(
+        client.try_apply_reputation_decay_batch(&borrowers),
+        Err(Ok(crate::ContractError::BatchTooLarge))
+    );
 }
 
 // ── Issue #965: Atomic Cross-Chain Repayment Tests ─────────────────────────

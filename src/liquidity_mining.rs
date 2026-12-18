@@ -22,6 +22,7 @@
 /// - `DataKey::MiningCampaignCounter`      — u64 monotonic id counter
 /// - `DataKey::MiningParticipation(id, p)` — i128 participation weight for (campaign, voucher)
 /// - `DataKey::MiningClaimed(id, p)`       — i128 rewards already claimed by (campaign, voucher)
+/// - `DataKey::LastMiningClaim(id, p)`     — u64 timestamp of the last claim by (campaign, voucher)
 use soroban_sdk::{token, Address, Env, Vec};
 
 use crate::errors::ContractError;
@@ -83,6 +84,19 @@ fn set_claimed(env: &Env, campaign_id: u64, participant: &Address, amount: i128)
     env.storage()
         .persistent()
         .set(&DataKey::MiningClaimed(campaign_id, participant.clone()), &amount);
+}
+
+fn get_last_claim(env: &Env, campaign_id: u64, participant: &Address) -> u64 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::LastMiningClaim(campaign_id, participant.clone()))
+        .unwrap_or(0u64)
+}
+
+fn set_last_claim(env: &Env, campaign_id: u64, participant: &Address, timestamp: u64) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::LastMiningClaim(campaign_id, participant.clone()), &timestamp);
 }
 
 // ── public functions ──────────────────────────────────────────────────────────
@@ -286,6 +300,7 @@ pub fn claim_mining_reward(
     save_campaign(&env, &campaign);
 
     set_claimed(&env, campaign_id, &participant, already_claimed + payout);
+    set_last_claim(&env, campaign_id, &participant, now);
 
     Ok(payout)
 }
@@ -360,4 +375,10 @@ pub fn get_mining_participation(env: Env, campaign_id: u64, participant: Address
 /// in `campaign_id`.
 pub fn get_mining_claimed(env: Env, campaign_id: u64, participant: Address) -> i128 {
     get_claimed(&env, campaign_id, &participant)
+}
+
+/// Issue #2244: Return the ledger timestamp of the last successful mining
+/// claim by `participant` in `campaign_id` (0 if never claimed).
+pub fn get_last_mining_claim(env: Env, campaign_id: u64, participant: Address) -> u64 {
+    get_last_claim(&env, campaign_id, &participant)
 }

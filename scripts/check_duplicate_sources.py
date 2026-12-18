@@ -12,11 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # Pre-existing unreferenced copies. Remove an entry once its copy is deleted.
-KNOWN_DUPLICATES = {
-    "contracts/loan/chaos_test.rs",
-    "contracts/loan/concurrent_operations_test.rs",
-    "contracts/slice/src/cache.rs",
-}
+KNOWN_DUPLICATES: set[str] = set()
 
 
 def main() -> int:

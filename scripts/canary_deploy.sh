@@ -46,6 +46,9 @@
 
 set -euo pipefail
 
+# shellcheck source=lib/curl-opts.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/curl-opts.sh"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
@@ -129,7 +132,7 @@ metric_value() {
 
 sample_metrics() {
     local url="$1"
-    curl -sf "$url/metrics" 2>/dev/null || echo ""
+    curl "${CURL_OPTS[@]}" -sf "$url/metrics" 2>/dev/null || echo ""
 }
 
 # Prints "error_rate avg_latency_ms" for the delta between two metrics snapshots.

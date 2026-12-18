@@ -43,6 +43,9 @@ import {
   attestorFeedbackStore,
   FeedbackValidationError,
 } from "../attestors/feedbackStore.js";
+// Issue #2299: attestor assignment goes through the load balancer and quorum policy.
+import { assignAttestors, releaseAttestors } from "../quorum/attestorAssignment.js";
+import { quorumPolicyStore } from "../quorum/quorumPolicy.js";
 
 const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_IMPORT_ROWS = 500;
@@ -233,6 +236,37 @@ export function handleApiV1Request(
         return;
       }
       sendJson(res, 200, dispute);
+      return;
+    }
+
+    // Issue #2299: assign attestors to a credential's verification through capacity and policy.
+    const assignmentMatch = url.pathname.match(/^\/api\/v1\/credentials\/([^/]+)\/attestor-assignments$/);
+    if (assignmentMatch) {
+      if (req.method !== "POST") {
+        res.setHeader("allow", "POST");
+        sendJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      let credentialId: string;
+      try {
+        credentialId = decodeURIComponent(assignmentMatch[1]!);
+      } catch {
+        sendJson(res, 400, { error: "invalid credential ID" });
+        return;
+      }
+      await handleAttestorAssignment(req, res, credentialId);
+      return;
+    }
+
+    if (url.pathname === "/api/v1/attestor-assignments/release") {
+      if (req.method !== "POST") {
+        res.setHeader("allow", "POST");
+        sendJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const body = await readJsonObject(req, res);
+      if (!body) return;
+      sendJson(res, 200, { released: releaseAttestors(body.attestors) });
       return;
     }
 
@@ -629,6 +663,30 @@ async function handleRecordAttestation(
     return;
   }
   sendJson(res, 201, result);
+}
+
+async function handleAttestorAssignment(
+  req: IncomingMessage,
+  res: ServerResponse,
+  credentialId: string
+): Promise<void> {
+  const body = await readJsonObject(req, res);
+  if (!body) return;
+  if (!credentialStore.getCredential(credentialId)) {
+    sendJson(res, 404, { error: "credential not found" });
+    return;
+  }
+  const result = assignAttestors(body.candidates, body.count);
+  if (!result.ok) {
+    sendJson(res, result.status, { error: result.error });
+    return;
+  }
+  sendJson(res, 201, {
+    credentialId,
+    attestors: result.attestors,
+    score: result.score,
+    policy: quorumPolicyStore.getAssignmentPolicy(),
+  });
 }
 
 async function handleOpenDispute(req: IncomingMessage, res: ServerResponse, raisedBy: string): Promise<void> {

@@ -483,6 +483,9 @@ export type DnsLookupFn = (
   hostname: string
 ) => Promise<Array<{ address: string; family: number }>>;
 
+/** Default resolver: every address the host resolves to, so none can be skipped during validation. */
+const defaultDnsLookup: DnsLookupFn = (hostname) => dnsLookup(hostname, { all: true });
+
 /**
  * Convert IPv4 address string to numeric value for range checking.
  * Returns undefined if the string is not a valid IPv4 address.

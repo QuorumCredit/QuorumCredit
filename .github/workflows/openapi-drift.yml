@@ -71,7 +71,7 @@ jobs:
               server/src/http/webhookRoutes.ts \
               | tr -d "'" \
               | grep '^/' \
-              || true
+              || [ $? -eq 1 ]  # no routes matched is valid; any other grep error fails the step
 
             # Hard-code the parameterised paths we know exist from the regex patterns
             # in routes.ts (these cannot be reliably scraped without a TS parser).
@@ -95,7 +95,7 @@ jobs:
       - name: Diff — fail if openapi.yaml documents a path not served by routes.ts
         run: |
           # Any path in openapi that is NOT in server paths is a phantom endpoint.
-          PHANTOMS=$(comm -23 /tmp/openapi_paths.txt /tmp/server_paths.txt || true)
+          PHANTOMS=$(comm -23 /tmp/openapi_paths.txt /tmp/server_paths.txt)
 
           if [ -n "$PHANTOMS" ]; then
             echo ""
@@ -112,7 +112,7 @@ jobs:
         run: |
           # Undocumented paths are a warning (not a failure) — they may be
           # intentionally internal.
-          UNDOCUMENTED=$(comm -13 /tmp/openapi_paths.txt /tmp/server_paths.txt || true)
+          UNDOCUMENTED=$(comm -13 /tmp/openapi_paths.txt /tmp/server_paths.txt)
 
           if [ -n "$UNDOCUMENTED" ]; then
             echo "⚠️  routes.ts serves paths NOT documented in openapi.yaml:"
@@ -141,7 +141,7 @@ jobs:
           # so each path key must match a public function in the contract source.
           yq e '.paths | keys | .[]' docs/openapi.yaml | sed 's#^/##' | sort -u > /tmp/docs_paths.txt
           grep -rhoE 'pub fn [a-z_0-9]+' src --include=*.rs | sed 's/pub fn //' | sort -u > /tmp/contract_fns.txt
-          PHANTOMS=$(comm -23 /tmp/docs_paths.txt /tmp/contract_fns.txt || true)
+          PHANTOMS=$(comm -23 /tmp/docs_paths.txt /tmp/contract_fns.txt)
           if [ -n "$PHANTOMS" ]; then
             echo "❌ docs/openapi.yaml documents functions that do NOT exist in the contract:"
             echo "$PHANTOMS"

@@ -759,6 +759,21 @@ pub fn propose_slash(
     // Verify borrower has an active loan
     let _loan = get_active_loan_record(&env, &borrower)?;
 
+    // Issue #2244: Enforce slash-proposal cooldown using LastSlashProposalAt.
+    let cfg = config(&env);
+    let now = env.ledger().timestamp();
+    if cfg.slash_cooldown_seconds > 0 {
+        if let Some(last) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, u64>(&DataKey::LastSlashProposalAt(borrower.clone()))
+        {
+            if now.saturating_sub(last) < cfg.slash_cooldown_seconds {
+                return Err(ContractError::SlashCooldownActive);
+            }
+        }
+    }
+
     // Get or initialize timelock counter
     let proposal_id: u64 = env
         .storage()
@@ -768,7 +783,12 @@ pub fn propose_slash(
         .checked_add(1)
         .ok_or(ContractError::ArithmeticOverflow)?;
 
-    let eta = env.ledger().timestamp() + delay_secs;
+    let eta = now + delay_secs;
+
+    // Issue #2244: Record the timestamp of this slash proposal for cooldown enforcement.
+    env.storage()
+        .persistent()
+        .set(&DataKey::LastSlashProposalAt(borrower.clone()), &now);
 
     let proposal = TimelockProposal {
         id: proposal_id,
