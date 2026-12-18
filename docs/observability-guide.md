@@ -56,10 +56,35 @@ This guide describes the comprehensive observability stack for QuorumCredit, pro
 
 ### Docker Compose
 
+Before starting, create a `.env` file from the template and set the Elasticsearch password:
+
+```bash
+cp .env.example .env
+# edit .env and set ELASTIC_PASSWORD
+```
+
 Start the full observability stack:
 
 ```bash
 docker-compose -f docker-compose.observability.yml up -d
+```
+
+Security defaults for this stack:
+
+- Elasticsearch runs with `xpack.security.enabled=true`. Compose refuses to start if `ELASTIC_PASSWORD` is unset.
+- Published ports bind to `127.0.0.1` by default. Set `OBS_BIND_ADDRESS` in `.env` only if you need remote access and have restricted the network.
+- Logstash authenticates with the `elastic` superuser. Create a dedicated Logstash role for production.
+- Kibana authenticates as the built-in `kibana_system` user. Kibana 8.x refuses the superuser.
+
+### Kibana system user (one-time)
+
+After Elasticsearch is healthy, set the `kibana_system` password (use the same value as `KIBANA_SYSTEM_PASSWORD` in `.env`), then start Kibana:
+
+```bash
+curl -u "elastic:$ELASTIC_PASSWORD" -H 'Content-Type: application/json' \
+  -X POST http://127.0.0.1:9200/_security/user/kibana_system/_password \
+  -d "{\"password\":\"$KIBANA_SYSTEM_PASSWORD\"}"
+docker-compose -f docker-compose.observability.yml up -d kibana
 ```
 
 Verify all services are healthy:
@@ -75,8 +100,29 @@ docker-compose -f docker-compose.observability.yml ps
 | Prometheus | http://localhost:9090 | None |
 | Grafana | http://localhost:3000 | admin/admin |
 | Jaeger | http://localhost:16686 | None |
-| Kibana | http://localhost:5601 | None |
+| Kibana | http://localhost:5601 | `elastic` / `$ELASTIC_PASSWORD` (see [Kibana system user](#kibana-system-user-one-time)) |
+| Elasticsearch | http://localhost:9200 | `elastic` / `$ELASTIC_PASSWORD` |
 | AlertManager | http://localhost:9093 | None |
+
+## Upgrading the Elastic Stack
+
+The Elasticsearch, Logstash and Kibana images in `docker-compose.observability.yml` must always run the **same version**. Earlier revisions pinned all three to `8.0.0`. The current pin is `8.19.26`, the latest 8.x release, and Renovate groups upgrades of the three images into one PR ("elastic stack").
+
+To upgrade (or to move an existing deployment off 8.0.0):
+
+1. **Back up the indices.** Register a snapshot repository and take a snapshot of `logs-*`, `errors-*` and `security-*` before changing anything.
+2. **Check deprecations.** `curl -u "elastic:$ELASTIC_PASSWORD" http://127.0.0.1:9200/_migration/deprecations` and the Kibana Upgrade Assistant. Fix blocking issues first.
+3. **Rehearse on a copy.** Restore the snapshot into a staging stack at the target version and confirm the indices load and queries return the same counts.
+4. **Change all three images together** in `docker-compose.observability.yml`, then restart. The stack is single-node, so this is a full restart with brief log-ingestion downtime:
+
+   ```bash
+   docker-compose -f docker-compose.observability.yml pull elasticsearch logstash kibana
+   docker-compose -f docker-compose.observability.yml up -d elasticsearch logstash kibana
+   ```
+
+   The `elasticsearch_data` volume is kept. Re-run the one-time `kibana_system` password step if the volume was recreated.
+5. **Verify.** All three containers report `healthy`, `curl -u elastic:... http://127.0.0.1:9200` reports the target version, and Logstash ingests a test event.
+6. **Rollback.** Elasticsearch cannot downgrade indices. To roll back, restore the pre-upgrade snapshot onto the old image tags.
 
 ## Metrics Collection
 

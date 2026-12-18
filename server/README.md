@@ -44,8 +44,13 @@ than per deployment. Set `REDIS_URL` in any multi-replica deployment so
 For real multi-instance behavior:
 
 ```bash
-docker compose up   # redis + two broadcast-server replicas, ports 4000 and 4001
+cp .env.example .env        # then set REDIS_PASSWORD
+docker compose up -d --wait # redis + two broadcast-server replicas, ports 4000 and 4001
 ```
+
+Redis requires `REDIS_PASSWORD` and is published on `127.0.0.1:6379` only. Compose
+refuses to start without the password. `--wait` returns once Redis and both replicas
+report healthy.
 
 ## Config (env vars)
 
