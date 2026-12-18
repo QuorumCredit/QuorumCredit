@@ -190,4 +190,48 @@ mod tests {
 
         assert!(true, "Schema documentation is complete");
     }
+
+    /// Issue #2246: credit-tier reward wrappers must be exposed through the ABI.
+    #[test]
+    fn test_credit_tier_reward_entrypoints_exist() {
+        let env = Env::default();
+        let contract_id = env.register(crate::Contract, ());
+        let client = crate::ContractClient::new(&env, &contract_id);
+
+        // Each wrapper must be callable through the generated client.
+        let _ = client.apply_tier_rewards_to_max_loan;
+        let _ = client.apply_tier_rewards_to_duration;
+        let _ = client.apply_tier_rewards_to_fee;
+    }
+
+    /// Issue #2247: multi-token eligibility and vouch total wrappers must be exposed.
+    #[test]
+    fn test_multi_token_entrypoints_exist() {
+        let env = Env::default();
+        let contract_id = env.register(crate::Contract, ());
+        let client = crate::ContractClient::new(&env, &contract_id);
+
+        let _ = client.is_eligible_multi_token;
+        let _ = client.total_vouched_all_tokens;
+        let _ = client.set_bridge_validated;
+        let _ = client.is_bridge_validated;
+    }
+
+    /// Issue #2248: admin configuration setters must be exposed through the ABI.
+    #[test]
+    fn test_admin_configuration_setter_entrypoints_exist() {
+        let env = Env::default();
+        let contract_id = env.register(crate::Contract, ());
+        let client = crate::ContractClient::new(&env, &contract_id);
+
+        let _ = client.set_dynamic_slash_threshold;
+        let _ = client.set_loan_size_slash_enabled;
+        let _ = client.set_loan_size_slash_max_bps;
+        let _ = client.set_prepayment_penalty_bps;
+        let _ = client.set_admin_compensation_bps;
+        let _ = client.fund_admin_compensation;
+        let _ = client.set_rate_limit_config;
+        let _ = client.set_role_permissions;
+        let _ = client.set_multi_tier_thresholds;
+    }
 }

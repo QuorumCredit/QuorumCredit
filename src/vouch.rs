@@ -175,8 +175,12 @@ fn vouch_with_chain(
     require_not_thawing(&env)?;
 
     // Bridge validation: non-native chain vouches require an active registered bridge
+    // and a bridge-validated voucher for that chain.
     if chain_id != 0 {
         validate_bridge(&env, chain_id)?;
+        if !is_bridge_validated(env.clone(), voucher.clone(), chain_id) {
+            return Err(ContractError::BridgeNotConfigured);
+        }
     }
 
     let cfg = VouchConfig::load(&env);
@@ -250,8 +254,12 @@ fn validate_vouch_policy<'a>(
     let token_client = require_allowed_token(env, token)?;
 
     // Bridge validation: if chain_id is provided, check against registered bridge registry
+    // and require the voucher to be bridge-validated for that chain.
     if let Some(cid) = chain_id {
         validate_bridge(env, cid)?;
+        if !is_bridge_validated(env.clone(), voucher.clone(), cid) {
+            return Err(ContractError::BridgeNotConfigured);
+        }
     }
 
     if cfg.min_stake > 0 && stake < cfg.min_stake {
@@ -1096,7 +1104,7 @@ mod tests {
     use soroban_sdk::{
         testutils::{Address as _, Ledger},
         token::StellarAssetClient,
-        Address, Env, Vec,
+        Address, Env, String, Vec,
     };
 
     fn setup_contract(env: &Env) -> (Address, Address) {

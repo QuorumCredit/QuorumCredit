@@ -716,11 +716,17 @@ pub fn batch_update_config(
 /// Toggle dynamic slash threshold on/off.
 /// When enabled, slash penalties adjust based on protocol health.
 /// When disabled, uses static slash_bps from Config.
+///
+/// # Arguments
+/// * `env` - Soroban environment
+/// * `admin_signers` - Admin addresses authorizing this call (must meet threshold)
+/// * `enabled` - `true` to enable dynamic slash threshold, `false` to use static `slash_bps`
 pub fn set_dynamic_slash_threshold(
     env: Env,
     admin_signers: Vec<Address>,
     enabled: bool,
 ) {
+    require_admin_approval(&env, &admin_signers);
     if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::ManageDynamicSlash) {
         panic_with_error!(&env, err);
     }
@@ -745,11 +751,17 @@ pub fn get_effective_slash_threshold(env: Env) -> i128 {
 /// When enabled, the slash percentage scales linearly with loan size relative to
 /// total staked collateral: small loans use `slash_bps`, large loans scale up to
 /// `loan_size_slash_max_bps`.
+///
+/// # Arguments
+/// * `env` - Soroban environment
+/// * `admin_signers` - Admin addresses authorizing this call (must meet threshold)
+/// * `enabled` - `true` to enable loan-size slash scaling, `false` to disable
 pub fn set_loan_size_slash_enabled(
     env: Env,
     admin_signers: Vec<Address>,
     enabled: bool,
 ) {
+    require_admin_approval(&env, &admin_signers);
     if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::ManageDynamicSlash) {
         panic_with_error!(&env, err);
     }
@@ -765,12 +777,18 @@ pub fn set_loan_size_slash_enabled(
 }
 
 /// Set the maximum slash rate applied to the largest loans when loan-size scaling is enabled.
-/// Must be >= the current slash_bps and <= 10_000 (100%).
+///
+/// # Arguments
+/// * `env` - Soroban environment
+/// * `admin_signers` - Admin addresses authorizing this call (must meet threshold)
+/// * `max_bps` - Maximum slash rate in basis points. Valid range: `[cfg.slash_bps, 10_000]`
+///   (must be >= the current `slash_bps` and <= 10_000, i.e. 100%).
 pub fn set_loan_size_slash_max_bps(
     env: Env,
     admin_signers: Vec<Address>,
     max_bps: i128,
 ) {
+    require_admin_approval(&env, &admin_signers);
     if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::ManageDynamicSlash) {
         panic_with_error!(&env, err);
     }
@@ -1288,7 +1306,15 @@ pub fn claim_successor_admin(env: Env) -> Result<(), ContractError> {
     Ok(())
 }
 
+/// Set the prepayment penalty rate applied when a borrower repays early.
+///
+/// # Arguments
+/// * `env` - Soroban environment
+/// * `admin_signers` - Admin addresses authorizing this call (must meet threshold)
+/// * `penalty_bps` - Prepayment penalty in basis points. Valid range: `[0, 10_000]`
+///   (0 disables the penalty; 10_000 = 100%).
 pub fn set_prepayment_penalty_bps(env: Env, admin_signers: Vec<Address>, penalty_bps: u32) {
+    require_admin_approval(&env, &admin_signers);
     if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::UpdateFees) {
         panic_with_error!(&env, err);
     }
@@ -1634,12 +1660,18 @@ pub fn set_confirmation_required(
 ///
 /// `compensation_bps` is the fraction of the admin compensation pool that is
 /// distributed across all admins each time `claim_admin_compensation` is called.
-/// Must be in range [0, 10000]. 0 disables compensation.
+///
+/// # Arguments
+/// * `env` - Soroban environment
+/// * `admin_signers` - Admin addresses authorizing this call (must meet threshold)
+/// * `compensation_bps` - Compensation rate in basis points. Valid range: `[0, 10_000]`
+///   (0 disables compensation; 10_000 = 100%).
 pub fn set_admin_compensation_bps(
     env: Env,
     admin_signers: Vec<Address>,
     compensation_bps: u32,
 ) {
+    require_admin_approval(&env, &admin_signers);
     if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::UpdateFees) {
         panic_with_error!(&env, err);
     }
@@ -1661,6 +1693,12 @@ pub fn set_admin_compensation_bps(
 ///
 /// Anyone may call this to top up the pool (e.g. from protocol revenues).
 /// The caller must hold at least `amount` tokens and authorize the transfer.
+///
+/// # Arguments
+/// * `env` - Soroban environment
+/// * `funder` - Address providing the funds (must authorize the transfer)
+/// * `amount` - Amount to add to the pool, in stroops. Valid range: `> 0`
+///   (1 XLM = 10,000,000 stroops).
 pub fn fund_admin_compensation(
     env: Env,
     funder: Address,
@@ -1790,11 +1828,19 @@ pub fn set_removal_vote_threshold(
     );
 }
 
+/// Set the protocol rate-limit configuration.
+///
+/// # Arguments
+/// * `env` - Soroban environment
+/// * `admin_signers` - Admin addresses authorizing this call (must meet threshold)
+/// * `rate_limit_config` - Rate limit parameters (window and per-window caps);
+///   bounds are validated by the `RateLimitConfig` type itself.
 pub fn set_rate_limit_config(
     env: Env,
     admin_signers: Vec<Address>,
     rate_limit_config: crate::types::RateLimitConfig,
 ) {
+    require_admin_approval(&env, &admin_signers);
     if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::UpdateConfig) {
         panic_with_error!(&env, err);
     }
@@ -1803,12 +1849,20 @@ pub fn set_rate_limit_config(
     env.storage().instance().set(&DataKey::Config, &cfg);
 }
 
+/// Set the RBAC role permissions for a specific account.
+///
+/// # Arguments
+/// * `env` - Soroban environment
+/// * `admin_signers` - Admin addresses authorizing this call (must meet threshold)
+/// * `account` - The account whose permissions are being set
+/// * `permissions` - The permission flags to grant to `account`
 pub fn set_role_permissions(
     env: Env,
     admin_signers: Vec<Address>,
     account: Address,
     permissions: crate::types::RolePermissions,
 ) {
+    require_admin_approval(&env, &admin_signers);
     if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::UpdateConfig) {
         panic_with_error!(&env, err);
     }
@@ -2460,11 +2514,19 @@ pub fn get_governance_proposal_count(env: Env) -> u64 {
 
 /// Issue #893: Set multi-tier admin approval thresholds for different operation types.
 /// Allows different admin operations to require different numbers of approvals.
+///
+/// # Arguments
+/// * `env` - Soroban environment
+/// * `admin_signers` - Admin addresses authorizing this call (must meet threshold)
+/// * `thresholds` - Per-tier approval counts. Each of `standard_threshold`,
+///   `high_risk_threshold`, and `critical_threshold` must be in range
+///   `[1, admin_count]`, where `admin_count` is the current number of admins.
 pub fn set_multi_tier_thresholds(
     env: Env,
     admin_signers: Vec<Address>,
     thresholds: MultiTierAdminThresholds,
 ) {
+    require_admin_approval(&env, &admin_signers);
     if let Err(err) = crate::rbac::require_admin_approval_for_action(&env, &admin_signers, crate::rbac::AdminAction::UpdateConfig) {
         panic_with_error!(&env, err);
     }
