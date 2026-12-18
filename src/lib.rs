@@ -5900,3 +5900,111 @@ impl QuorumCreditContract {
         multitoken_support::calculate_yield_amount(stake, yield_bps)
     }
 }
+
+// ── Issue #2268: liquidity farming entrypoints ───────────────────────────────
+
+#[contractimpl]
+impl QuorumCreditContract {
+    pub fn create_farm_pool(
+        env: Env,
+        admin_signers: Vec<Address>,
+        token: Address,
+        reward_token: Address,
+        initial_reward_rate: i128,
+    ) -> Result<u64, ContractError> {
+        liquidity_farming::create_farm_pool(env, admin_signers, token, reward_token, initial_reward_rate)
+    }
+
+    /// Deposit reward tokens; a pool pays nothing until it is funded.
+    pub fn fund_farm_rewards(
+        env: Env,
+        funder: Address,
+        pool_id: u64,
+        amount: i128,
+    ) -> Result<(), ContractError> {
+        liquidity_farming::fund_farm_rewards(env, funder, pool_id, amount)
+    }
+
+    pub fn add_liquidity(
+        env: Env,
+        lp_provider: Address,
+        pool_id: u64,
+        liquidity_amount: i128,
+    ) -> Result<(), ContractError> {
+        liquidity_farming::add_liquidity(env, lp_provider, pool_id, liquidity_amount)
+    }
+
+    pub fn remove_liquidity(
+        env: Env,
+        lp_provider: Address,
+        pool_id: u64,
+        amount_to_withdraw: i128,
+    ) -> Result<(), ContractError> {
+        liquidity_farming::remove_liquidity(env, lp_provider, pool_id, amount_to_withdraw)
+    }
+
+    pub fn claim_farming_rewards(
+        env: Env,
+        lp_provider: Address,
+        pool_id: u64,
+    ) -> Result<i128, ContractError> {
+        liquidity_farming::claim_farming_rewards(env, lp_provider, pool_id)
+    }
+
+    pub fn compound_rewards(
+        env: Env,
+        lp_provider: Address,
+        pool_id: u64,
+    ) -> Result<(), ContractError> {
+        liquidity_farming::compound_rewards(env, lp_provider, pool_id)
+    }
+
+    pub fn set_pool_reward_rate(
+        env: Env,
+        admin_signers: Vec<Address>,
+        pool_id: u64,
+        new_reward_rate: i128,
+    ) -> Result<(), ContractError> {
+        liquidity_farming::set_pool_reward_rate(env, admin_signers, pool_id, new_reward_rate)
+    }
+
+    pub fn set_seasonal_multiplier(
+        env: Env,
+        admin_signers: Vec<Address>,
+        pool_id: u64,
+        multiplier: u32,
+    ) -> Result<(), ContractError> {
+        liquidity_farming::set_seasonal_multiplier(env, admin_signers, pool_id, multiplier)
+    }
+
+    pub fn deactivate_farm_pool(
+        env: Env,
+        admin_signers: Vec<Address>,
+        pool_id: u64,
+    ) -> Result<(), ContractError> {
+        liquidity_farming::deactivate_farm_pool(env, admin_signers, pool_id)
+    }
+
+    pub fn get_farm_pool(
+        env: Env,
+        pool_id: u64,
+    ) -> Result<liquidity_farming::LiquidityFarmPool, ContractError> {
+        liquidity_farming::get_farm_pool(env, pool_id)
+    }
+
+    pub fn get_farming_position(
+        env: Env,
+        pool_id: u64,
+        lp_provider: Address,
+    ) -> Result<liquidity_farming::FarmingPosition, ContractError> {
+        liquidity_farming::get_farming_position(env, pool_id, lp_provider)
+    }
+
+    pub fn calculate_pending_rewards(
+        env: Env,
+        pool_id: u64,
+        lp_provider: Address,
+    ) -> Result<i128, ContractError> {
+        liquidity_farming::calculate_pending_rewards(env, pool_id, lp_provider)
+    }
+}

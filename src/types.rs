@@ -760,6 +760,8 @@ pub enum DataKey {
     // ── Issue #978: Liquidity Farming ─────────────────────────────────────
     /// pool_id → LiquidityFarmPool
     FarmPool(u64),
+    /// Last farm pool ID issued
+    FarmPoolCounter,
     /// (pool_id, lp_provider) → FarmingPosition
     FarmingPosition(u64, Address),
     // ── Liquidity Mining Campaigns (Issue #1257) ─────────────────────────────
