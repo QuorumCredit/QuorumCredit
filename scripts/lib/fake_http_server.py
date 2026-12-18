@@ -10,6 +10,8 @@ Modes (every path responds the same way):
   (healthy also serves an HTML document at "/" for the dashboard check)
   hang      sleeps long enough that any bounded client must time out
   metrics-down  500 with an empty body (failed metrics backend)
+  metrics-ok    200 with a Prometheus-style result containing value "1.5"
+  metrics-empty 200 with a result list that has no samples
 
 Prints the bound port on stdout, then serves until killed.
 """
@@ -24,6 +26,8 @@ HEALTHY_BODY = (
     b'"synced":true,"ledger_number":1,"apiEndpoint":"http://x"}'
 )
 DEGRADED_BODY = b'{"status":"degraded","upstream":{"status":"ok"}}'
+METRICS_OK_BODY = b'{"status":"success","data":{"result":[{"value":"1.5"}]}}'
+METRICS_EMPTY_BODY = b'{"status":"success","data":{"result":[]}}'
 HTML_BODY = b"<!DOCTYPE html><html><body>dashboard</body></html>"
 
 
@@ -40,6 +44,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status, body = 200, DEGRADED_BODY
         elif MODE == "metrics-down":
             status, body = 500, b""
+        elif MODE == "metrics-ok":
+            status, body = 200, METRICS_OK_BODY
+        elif MODE == "metrics-empty":
+            status, body = 200, METRICS_EMPTY_BODY
         else:
             status, body = 200, HEALTHY_BODY
         self.send_response(status)

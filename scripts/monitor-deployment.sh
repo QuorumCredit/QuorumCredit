@@ -28,6 +28,39 @@ log_warn() {
   echo "⚠️  $*" >&2
 }
 
+# Issue #2311: a failed metrics query must fail the gate, not look like zero.
+MONITOR_CURL_TIMEOUT="${MONITOR_CURL_TIMEOUT:-10}"
+
+# Prints the first numeric value returned by a metrics query.
+# Fails if the request fails (connection error, timeout, HTTP >= 400) or the
+# response has no numeric value. Never substitutes a default.
+query_metric() {
+  local metrics_endpoint=$1
+  local query=$2
+  local body
+  local value
+
+  if ! body=$(curl -fsS --max-time "$MONITOR_CURL_TIMEOUT" \
+    --data-urlencode "query=$query" "${metrics_endpoint}/query"); then
+    log_error "Metrics query failed: $query"
+    return 1
+  fi
+
+  value=$(grep -oP '"value":\s*"\K[^"]+' <<<"$body" | head -1) || true
+  if [[ ! "$value" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
+    log_error "Metrics query returned no numeric value: $query"
+    return 1
+  fi
+
+  echo "$value"
+}
+
+# Returns 0 when value > threshold. awk is used instead of bc so a missing
+# tool or bad input is a failure, not a silent pass.
+exceeds() {
+  awk -v v="$1" -v t="$2" 'BEGIN { exit !(v + 0 > t + 0) }'
+}
+
 get_metrics_endpoint() {
   local component=$1
   local environment=$2
@@ -45,17 +78,22 @@ get_metrics_endpoint() {
 collect_metrics() {
   local component=$1
   local metrics_endpoint=$2
-  local start_time=$(date +%s)
-  local end_time=$((start_time + $DURATION_SECONDS))
+  local start_time
+  local end_time
+  start_time=$(date +%s)
+  end_time=$((start_time + DURATION_SECONDS))
 
   log_info "Collecting metrics for $COMPONENT from $start_time to $end_time"
 
   local query="component=\"$component\" AND timestamp >= $start_time AND timestamp <= $end_time"
 
-  # Query Prometheus/metrics system
-  local metrics=$(curl -s "${metrics_endpoint}/query" \
-    --data-urlencode "query=$query" \
-    2>/dev/null || echo '{}')
+  # Query Prometheus/metrics system; a failed query is an error, not "{}"
+  local metrics
+  if ! metrics=$(curl -fsS --max-time "$MONITOR_CURL_TIMEOUT" \
+    --data-urlencode "query=$query" "${metrics_endpoint}/query"); then
+    log_error "Metrics collection failed for $component"
+    return 1
+  fi
 
   echo "$metrics"
 }
@@ -69,13 +107,15 @@ analyze_error_rate() {
 
   # Query error rate
   local error_query="rate(errors_total{component=\"$component\"}[5m])"
-  local error_rate=$(curl -s "${metrics_endpoint}/query" \
-    --data-urlencode "query=$error_query" 2>/dev/null | \
-    grep -oP '"value":\s*"\K[^"]+' | head -1 || echo "0")
+  local error_rate
+  if ! error_rate=$(query_metric "$metrics_endpoint" "$error_query"); then
+    log_error "Error rate unavailable - cannot verify deployment health"
+    return 1
+  fi
 
   log_info "Current error rate: $error_rate%"
 
-  if (( $(echo "$error_rate > $threshold" | bc -l 2>/dev/null || echo 0) )); then
+  if exceeds "$error_rate" "$threshold"; then
     log_error "Error rate ($error_rate%) exceeds threshold ($threshold%)"
     return 1
   fi
@@ -93,13 +133,15 @@ analyze_latency() {
 
   # Query P95 latency
   local latency_query="histogram_quantile(0.95, rate(request_duration_ms{component=\"$component\"}[5m]))"
-  local p95_latency=$(curl -s "${metrics_endpoint}/query" \
-    --data-urlencode "query=$latency_query" 2>/dev/null | \
-    grep -oP '"value":\s*"\K[^"]+' | head -1 || echo "0")
+  local p95_latency
+  if ! p95_latency=$(query_metric "$metrics_endpoint" "$latency_query"); then
+    log_error "Latency unavailable - cannot verify deployment health"
+    return 1
+  fi
 
   log_info "P95 Latency: ${p95_latency}ms"
 
-  if (( $(echo "$p95_latency > $threshold" | bc -l 2>/dev/null || echo 0) )); then
+  if exceeds "$p95_latency" "$threshold"; then
     log_error "Latency (${p95_latency}ms) exceeds threshold (${threshold}ms)"
     return 1
   fi
@@ -116,25 +158,29 @@ analyze_resource_usage() {
 
   # Query CPU usage
   local cpu_query="rate(cpu_usage_seconds_total{component=\"$component\"}[5m])"
-  local cpu_usage=$(curl -s "${metrics_endpoint}/query" \
-    --data-urlencode "query=$cpu_query" 2>/dev/null | \
-    grep -oP '"value":\s*"\K[^"]+' | head -1 || echo "0")
+  local cpu_usage
+  if ! cpu_usage=$(query_metric "$metrics_endpoint" "$cpu_query"); then
+    log_error "CPU usage unavailable - cannot verify deployment health"
+    return 1
+  fi
 
   # Query memory usage
   local mem_query="memory_usage_bytes{component=\"$component\"}"
-  local memory_usage=$(curl -s "${metrics_endpoint}/query" \
-    --data-urlencode "query=$mem_query" 2>/dev/null | \
-    grep -oP '"value":\s*"\K[^"]+' | head -1 || echo "0")
+  local memory_usage
+  if ! memory_usage=$(query_metric "$metrics_endpoint" "$mem_query"); then
+    log_error "Memory usage unavailable - cannot verify deployment health"
+    return 1
+  fi
 
   log_info "CPU Usage: ${cpu_usage}%"
   log_info "Memory Usage: ${memory_usage}MB"
 
   # Warn if resources are trending high
-  if (( $(echo "$cpu_usage > 80" | bc -l 2>/dev/null || echo 0) )); then
+  if exceeds "$cpu_usage" 80; then
     log_warn "High CPU usage detected: ${cpu_usage}%"
   fi
 
-  if (( $(echo "$memory_usage > 450" | bc -l 2>/dev/null || echo 0) )); then
+  if exceeds "$memory_usage" 450; then
     log_warn "High memory usage detected: ${memory_usage}MB"
   fi
 
@@ -197,7 +243,10 @@ main() {
     exit 1
   fi
 
-  analyze_resource_usage "$COMPONENT" "$metrics_endpoint"
+  if ! analyze_resource_usage "$COMPONENT" "$metrics_endpoint"; then
+    log_error "Resource usage check failed - triggering rollback"
+    exit 1
+  fi
 
   generate_report "$COMPONENT" "$ENVIRONMENT" "$DURATION_SECONDS"
 
