@@ -5521,6 +5521,102 @@ impl QuorumCreditContract {
     ) -> Result<u32, ContractError> {
         audit_trail_compression::compress_audit_trail(&env, &credential_id, older_than_timestamp)
     }
+
+    // ── Issue #2234: Governance entrypoints ───────────────────────────────────
+
+    /// Propose a new risk threshold. Requires admin approval.
+    pub fn propose_risk_threshold(
+        env: Env,
+        admin_signers: Vec<Address>,
+        new_threshold: u32,
+    ) -> Result<u64, ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        governance::propose_risk_threshold(&env, new_threshold)
+    }
+
+    /// Vote on a pending risk-threshold proposal.
+    pub fn vote_risk_threshold(
+        env: Env,
+        voter: Address,
+        proposal_id: u64,
+        approve: bool,
+    ) -> Result<(), ContractError> {
+        voter.require_auth();
+        governance::vote_risk_threshold(&env, &voter, proposal_id, approve)
+    }
+
+    /// Propose a new fee structure. Requires admin approval.
+    pub fn propose_fee_structure(
+        env: Env,
+        admin_signers: Vec<Address>,
+        new_fee_bps: u32,
+    ) -> Result<u64, ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        governance::propose_fee_structure(&env, new_fee_bps)
+    }
+
+    /// Vote on a pending fee-structure proposal.
+    pub fn vote_fee_structure(
+        env: Env,
+        voter: Address,
+        proposal_id: u64,
+        approve: bool,
+    ) -> Result<(), ContractError> {
+        voter.require_auth();
+        governance::vote_fee_structure(&env, &voter, proposal_id, approve)
+    }
+
+    /// Initiate a cross-chain sync proposal. Requires admin approval.
+    pub fn initiate_cross_chain_sync(
+        env: Env,
+        admin_signers: Vec<Address>,
+        target_chain: u32,
+    ) -> Result<u64, ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        governance::initiate_cross_chain_sync(&env, target_chain)
+    }
+
+    /// Vote on a pending cross-chain sync proposal.
+    pub fn vote_cross_chain_sync(
+        env: Env,
+        voter: Address,
+        proposal_id: u64,
+        approve: bool,
+    ) -> Result<(), ContractError> {
+        voter.require_auth();
+        governance::vote_cross_chain_sync(&env, &voter, proposal_id, approve)
+    }
+
+    /// Propose removal of an admin. Requires admin approval.
+    pub fn propose_admin_removal(
+        env: Env,
+        admin_signers: Vec<Address>,
+        admin_to_remove: Address,
+    ) -> Result<u64, ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        governance::propose_admin_removal(&env, &admin_to_remove)
+    }
+
+    /// Vote on a pending admin-removal proposal.
+    pub fn vote_admin_removal(
+        env: Env,
+        voter: Address,
+        proposal_id: u64,
+        approve: bool,
+    ) -> Result<(), ContractError> {
+        voter.require_auth();
+        governance::vote_admin_removal(&env, &voter, proposal_id, approve)
+    }
+
+    /// Finalize an admin-removal proposal once voting has concluded.
+    pub fn finalize_admin_removal(
+        env: Env,
+        admin_signers: Vec<Address>,
+        proposal_id: u64,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        governance::finalize_admin_removal(&env, proposal_id)
+    }
 }
 
 // Issue #2008: property-based and invariant test files were never compiled, so

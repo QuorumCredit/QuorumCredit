@@ -410,6 +410,53 @@ pub fn get_credit_score(env: Env, borrower: Address) -> Option<CreditScore> {
         .get(&DataKey::CreditScore(borrower))
 }
 
+/// Get credit score for a borrower, returning `CreditScoreNotFound` when absent.
+pub fn get_credit_score_required(
+    env: &Env,
+    borrower: &Address,
+) -> Result<CreditScore, ContractError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::CreditScore(borrower.clone()))
+        .ok_or(ContractError::CreditScoreNotFound)
+}
+
+/// Validate that a credit tier is one of the supported tiers.
+pub fn validate_credit_tier(tier: &CreditTier) -> Result<(), ContractError> {
+    match tier {
+        CreditTier::Poor
+        | CreditTier::Fair
+        | CreditTier::Good
+        | CreditTier::VeryGood
+        | CreditTier::Excellent => Ok(()),
+        _ => Err(ContractError::InvalidCreditTier),
+    }
+}
+
+/// Set the credit tier for a borrower, rejecting unsupported tiers.
+pub fn set_credit_tier(
+    env: &Env,
+    borrower: &Address,
+    tier: CreditTier,
+) -> Result<(), ContractError> {
+    validate_credit_tier(&tier)?;
+
+    let mut credit_score = get_credit_score_required(env, borrower)?;
+    credit_score.tier = tier;
+    credit_score.last_updated = env.ledger().timestamp();
+
+    env.storage()
+        .persistent()
+        .set(&DataKey::CreditScore(borrower.clone()), &credit_score);
+
+    env.events().publish(
+        (symbol_short!("credit"), symbol_short!("tier")),
+        (borrower.clone(), credit_score.tier),
+    );
+
+    Ok(())
+}
+
 /// Get tier rewards for a given credit tier.
 pub fn get_tier_rewards(env: Env, tier: CreditTier) -> TierRewards {
     let config = get_credit_score_config(&env);
@@ -420,6 +467,15 @@ pub fn get_tier_rewards(env: Env, tier: CreditTier) -> TierRewards {
         CreditTier::VeryGood => config.very_good_rewards,
         CreditTier::Excellent => config.excellent_rewards,
     }
+}
+
+/// Get tier rewards for a given credit tier, rejecting unsupported tiers.
+pub fn get_tier_rewards_checked(
+    env: Env,
+    tier: CreditTier,
+) -> Result<TierRewards, ContractError> {
+    validate_credit_tier(&tier)?;
+    Ok(get_tier_rewards(env, tier))
 }
 
 /// Set credit score configuration.
@@ -564,7 +620,7 @@ pub fn apply_reputation_decay(env: &Env, borrower: &Address) -> Result<(), Contr
 
     let mut credit_score = match get_credit_score(env.clone(), borrower.clone()) {
         Some(score) => score,
-        None => return Ok(()), // No score to decay
+        None => return Err(ContractError::CreditScoreNotFound),
     };
 
     let now = env.ledger().timestamp();
@@ -634,4 +690,71 @@ pub fn apply_reputation_decay_batch(
         }
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    #[test]
+    fn missing_credit_score_returns_specific_error() {
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+
+        assert_eq!(
+            get_credit_score_required(&env, &borrower),
+            Err(ContractError::CreditScoreNotFound)
+        );
+    }
+
+    #[test]
+    fn set_credit_tier_requires_existing_score() {
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+
+        assert_eq!(
+            set_credit_tier(&env, &borrower, CreditTier::Good),
+            Err(ContractError::CreditScoreNotFound)
+        );
+    }
+
+    #[test]
+    fn set_credit_tier_updates_existing_score() {
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+
+        let score = CreditScore {
+            score: 600,
+            tier: CreditTier::Good,
+            last_updated: 0,
+            last_decay_timestamp: 0,
+            total_loans: 0,
+            successful_repayments: 0,
+            defaults: 0,
+            total_borrowed: 0,
+            total_repaid: 0,
+            account_age: 0,
+            voucher_count: 0,
+            avg_repayment_time: 0,
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::CreditScore(borrower.clone()), &score);
+
+        set_credit_tier(&env, &borrower, CreditTier::Excellent).unwrap();
+        let updated = get_credit_score_required(&env, &borrower).unwrap();
+        assert_eq!(updated.tier, CreditTier::Excellent);
+    }
+
+    #[test]
+    fn decay_on_missing_score_returns_specific_error() {
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+
+        assert_eq!(
+            apply_reputation_decay(&env, &borrower),
+            Err(ContractError::CreditScoreNotFound)
+        );
+    }
 }
