@@ -24,12 +24,17 @@ function sha256hex(input: string): string {
 let server: http.Server;
 let baseUrl: string;
 
+const OPERATOR_KEY = "operator-key-1";
+const PLAIN_KEY = "plain-key-1";
+
 function buildContext(): RouteContext {
+  const operatorHash = sha256hex(OPERATOR_KEY);
+  const plainHash = sha256hex(PLAIN_KEY);
   return {
     authSecret: SECRET,
     tokenTtlSeconds: 300,
     revocationStore: new LocalRevocationStore(),
-    apiKeyStore: buildApiKeyStore(sha256hex("valid-key-1"), {}, { [sha256hex("valid-key-1")]: "operator" }),
+    apiKeyStore: buildApiKeyStore(`${operatorHash},${plainHash}`, {}, { [operatorHash]: "operator" }),
     authRateLimiter: createAuthRateLimiter(),
   } as unknown as RouteContext;
 }
@@ -136,5 +141,78 @@ describe("loan cart submit/abandon require a token for that borrower (#2284)", (
     );
     expect(res.status).toBe(200);
     expect(spy).toHaveBeenCalledWith("GCART_OWNER2");
+  });
+});
+
+// ── #2285: operational and reporting routes require an operator ────────────
+
+const OPERATOR_ROUTES: Array<[string, string]> = [
+  ["GET", "/costs/report"],
+  ["GET", "/costs/report/monthly"],
+  ["GET", "/audit-report/view"],
+  ["GET", "/audit-report/history"],
+  ["GET", "/audit-report/schedule/list"],
+  ["GET", "/analytics/metrics"],
+  ["GET", "/exports/stats"],
+  ["GET", "/notifications/stats"],
+  ["GET", "/health/dashboard"],
+  ["GET", "/health/dashboard/alerts"],
+  ["POST", "/health/dashboard/check"],
+  ["GET", "/circuit-breaker/snapshot"],
+  ["GET", "/circuit-breaker/rpc"],
+  ["POST", "/circuit-breaker/rpc/reset"],
+  ["GET", "/regions/local"],
+  ["GET", "/transforms"],
+  ["POST", "/transforms/preview"],
+  ["GET", "/field-aliases"],
+  ["GET", "/auth/tokens/status"],
+  ["GET", "/auth/tokens/warnings/recent"],
+  ["POST", "/auth/tokens/cleanup"],
+];
+
+async function call(method: string, path: string, headers: Record<string, string> = {}) {
+  return fetch(`${baseUrl}${path}`, {
+    method,
+    headers: method === "POST" ? { "content-type": "application/json", ...headers } : headers,
+    body: method === "POST" ? "{}" : undefined,
+  });
+}
+
+describe("operational routes require an operator credential (#2285)", () => {
+  it.each(OPERATOR_ROUTES)("%s %s refuses an anonymous caller", async (method, path) => {
+    const res = await call(method, path);
+    expect(res.status).toBe(401);
+  });
+
+  it.each(OPERATOR_ROUTES)("%s %s refuses a valid token without an operator role", async (method, path) => {
+    const res = await call(method, path, { authorization: bearer(undefined, "viewer") });
+    expect(res.status).toBe(403);
+  });
+
+  it.each(OPERATOR_ROUTES)("%s %s refuses an X-Api-Key without an operator role", async (method, path) => {
+    const res = await call(method, path, { "x-api-key": PLAIN_KEY });
+    expect(res.status).toBe(403);
+  });
+
+  it("refuses an unknown X-Api-Key", async () => {
+    const res = await call("GET", "/exports/stats", { "x-api-key": "nope" });
+    expect(res.status).toBe(401);
+  });
+
+  it("serves an operator bearer token", async () => {
+    const res = await call("GET", "/circuit-breaker/snapshot", { authorization: bearer(undefined, "operator") });
+    expect(res.status).toBe(200);
+  });
+
+  it("serves an operator X-Api-Key", async () => {
+    const res = await call("GET", "/circuit-breaker/snapshot", { "x-api-key": OPERATOR_KEY });
+    expect(res.status).toBe(200);
+  });
+
+  it("does not gate the documented public regions routes", async () => {
+    const list = await call("GET", "/regions");
+    const health = await call("GET", "/regions/health");
+    expect(list.status).toBe(200);
+    expect(health.status).toBe(200);
   });
 });

@@ -44,6 +44,7 @@ import { tokenExpirationMonitor } from "../auth/tokenExpirationMonitor.js";
 import { analyticsService } from "../credentials/analyticsService.js";
 import { getClientIp } from "./clientIp.js";
 import { authenticateBearer } from "../auth/requestAuth.js";
+import { authorizeOperator, isOperatorRoute } from "./operatorAccess.js";
 
 export interface RouteContext {
   authSecret: string;
@@ -179,6 +180,23 @@ interface CartRequestBody {
 /** Minimal router for the handful of REST endpoints this service exposes — not
  * pulling in Express for three routes. */
 export function handleHttpRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RouteContext
+): void {
+  // Issue #2285: operational and reporting routes require an operator credential.
+  // The check is async (token verification), so dispatch continues only on success.
+  const pathname = new URL(req.url ?? "", "http://internal").pathname;
+  if (isOperatorRoute(req.method ?? "GET", pathname)) {
+    void authorizeOperator(req, res, ctx).then((allowed) => {
+      if (allowed) dispatchHttpRequest(req, res, ctx);
+    });
+    return;
+  }
+  dispatchHttpRequest(req, res, ctx);
+}
+
+function dispatchHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   ctx: RouteContext
@@ -866,7 +884,9 @@ export function handleHttpRequest(
         body.apiKey,
         ctx.tokenTtlSeconds,
         body.borrower,
-        keyStore.getTier(body.apiKey)
+        keyStore.getTier(body.apiKey),
+        // Issue #2285: carry the key's role so operator routes can authorise the token.
+        keyStore.getRole?.(body.apiKey)
       );
 
       // Issue #1593: Register token with expiration monitor
