@@ -9,7 +9,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { createHash } from "node:crypto";
 import { handleHttpRequest, type RouteContext } from "../src/http/routes.js";
-import { issueToken } from "../src/auth/tokens.js";
+import { apiKeySubject, issueToken, verifyToken } from "../src/auth/tokens.js";
 import { LocalRevocationStore } from "../src/auth/jtiRevocationStore.js";
 import { buildApiKeyStore } from "../src/auth/apiKeyStore.js";
 import { createAuthRateLimiter } from "../src/auth/rateLimiter.js";
@@ -214,5 +214,50 @@ describe("operational routes require an operator credential (#2285)", () => {
     const health = await call("GET", "/regions/health");
     expect(list.status).toBe(200);
     expect(health.status).toBe(200);
+  });
+});
+
+// ── #2286: bearer tokens never embed the raw API key ───────────────────────
+
+function decodePayload(token: string): { sub: string; role?: string } {
+  const [encoded] = token.split(".");
+  return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+}
+
+async function issueViaApi(apiKey: string): Promise<{ token: string; raw: string }> {
+  const res = await postJson("/api/auth/token", { apiKey });
+  expect(res.status).toBe(200);
+  const raw = await res.text();
+  return { token: JSON.parse(raw).token as string, raw };
+}
+
+describe("bearer tokens do not embed the API key (#2286)", () => {
+  it("the decoded token and the response body contain no trace of the raw key", async () => {
+    const { token, raw } = await issueViaApi(OPERATOR_KEY);
+    expect(decodePayload(token).sub).not.toContain(OPERATOR_KEY);
+    expect(raw).not.toContain(OPERATOR_KEY);
+    expect(Buffer.from(token.split(".")[0], "base64url").toString("utf8")).not.toContain(OPERATOR_KEY);
+  });
+
+  it("uses a keyed identifier as the subject", async () => {
+    const { token } = await issueViaApi(OPERATOR_KEY);
+    expect(decodePayload(token).sub).toBe(apiKeySubject(SECRET, OPERATOR_KEY));
+    expect(decodePayload(token).sub).toMatch(/^key_[0-9a-f]{64}$/);
+  });
+
+  it("gives the same subject for the same key and a different one for another key", () => {
+    expect(apiKeySubject(SECRET, OPERATOR_KEY)).toBe(apiKeySubject(SECRET, OPERATOR_KEY));
+    expect(apiKeySubject(SECRET, OPERATOR_KEY)).not.toBe(apiKeySubject(SECRET, PLAIN_KEY));
+  });
+
+  it("does not let the subject be recomputed without the auth secret", () => {
+    expect(apiKeySubject("another-secret", OPERATOR_KEY)).not.toBe(apiKeySubject(SECRET, OPERATOR_KEY));
+  });
+
+  it("issued tokens still verify and keep the operator role", async () => {
+    const { token } = await issueViaApi(OPERATOR_KEY);
+    const result = await verifyToken(SECRET, token, new LocalRevocationStore());
+    expect(result.valid).toBe(true);
+    if (result.valid) expect(result.payload.role).toBe("operator");
   });
 });

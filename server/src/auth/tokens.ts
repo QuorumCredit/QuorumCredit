@@ -34,6 +34,17 @@ function sign(secret: string, payload: string): string {
   return createHmac("sha256", secret).update(payload).digest("base64url");
 }
 
+/**
+ * Issue #2286: the token `sub` for an API key. The raw key never appears in a token
+ * (tokens are base64-readable by anyone who sees them in logs or proxies). The
+ * identifier is an HMAC keyed with the auth secret, so it is stable per key for
+ * rate limiting, revocation and ownership, but cannot be reversed or recomputed
+ * without the secret.
+ */
+export function apiKeySubject(secret: string, apiKey: string): string {
+  return `key_${createHmac("sha256", secret).update(`api-key-subject:${apiKey}`).digest("hex")}`;
+}
+
 /** Generate a cryptographically-random JTI (128-bit hex string). */
 function generateJti(): string {
   return randomBytes(16).toString("hex");

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { logger } from "../logging/logger.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { issueToken } from "../auth/tokens.js";
+import { apiKeySubject, issueToken } from "../auth/tokens.js";
 import { loadApiKeyStore, type ApiKeyStore } from "../auth/apiKeyStore.js";
 import { defaultAuthRateLimiter, type AuthRateLimiter } from "../auth/rateLimiter.js";
 import { metrics } from "./metricsRegistry.js";
@@ -879,9 +879,11 @@ function dispatchHttpRequest(
         return;
       }
 
+      // Issue #2286: the token subject is a keyed identifier, never the raw API key.
+      const subject = apiKeySubject(ctx.authSecret, body.apiKey);
       const issued = issueToken(
         ctx.authSecret,
-        body.apiKey,
+        subject,
         ctx.tokenTtlSeconds,
         body.borrower,
         keyStore.getTier(body.apiKey),
@@ -895,7 +897,7 @@ function dispatchHttpRequest(
       tokenExpirationMonitor.registerToken(
         issued.jti,
         expiresAt,
-        body.apiKey,
+        subject,
         now * 1000
       );
 
