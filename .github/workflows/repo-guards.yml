@@ -26,3 +26,6 @@ jobs:
 
       - name: Verify all referenced script/tool paths exist
         run: python3 scripts/check_referenced_paths.py
+
+      - name: Require a timeout on every curl call in scripts/ (#2312)
+        run: python3 scripts/lint_curl_timeouts.py

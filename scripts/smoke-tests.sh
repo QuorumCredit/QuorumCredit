@@ -6,6 +6,9 @@
 
 set -euo pipefail
 
+# shellcheck source=lib/curl-opts.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/curl-opts.sh"
+
 COMPONENT="${1:-}"
 ENVIRONMENT="${2:-staging}"
 SLOT="${3:-green}"
@@ -51,7 +54,7 @@ run_backend_tests() {
   log_info "Running backend smoke tests..."
 
   # Test 1: API version endpoint
-  if curl -s "$endpoint/api/v1/version" | grep -q '"version"'; then
+  if curl "${CURL_OPTS[@]}" -s "$endpoint/api/v1/version" | grep -q '"version"'; then
     log_success "✓ Version endpoint responding"
   else
     log_error "✗ Version endpoint failed"
@@ -59,7 +62,7 @@ run_backend_tests() {
   fi
 
   # Test 2: Health metrics
-  if curl -s "$endpoint/health/metrics" | grep -q '"uptime"'; then
+  if curl "${CURL_OPTS[@]}" -s "$endpoint/health/metrics" | grep -q '"uptime"'; then
     log_success "✓ Metrics endpoint responding"
   else
     log_error "✗ Metrics endpoint failed"
@@ -67,7 +70,7 @@ run_backend_tests() {
   fi
 
   # Test 3: Authentication flow
-  if curl -s -X POST "$endpoint/api/v1/auth/check" \
+  if curl "${CURL_OPTS[@]}" -s -X POST "$endpoint/api/v1/auth/check" \
     -H "Content-Type: application/json" \
     -d '{}' | grep -q '"authenticated"'; then
     log_success "✓ Authentication endpoint responding"
@@ -77,7 +80,7 @@ run_backend_tests() {
   fi
 
   # Test 4: Database connection
-  if curl -s "$endpoint/health/db" | grep -q '"status":"ok"'; then
+  if curl "${CURL_OPTS[@]}" -s "$endpoint/health/db" | grep -q '"status":"ok"'; then
     log_success "✓ Database connectivity verified"
   else
     log_error "✗ Database connectivity check failed"
@@ -94,7 +97,7 @@ run_indexer_tests() {
   log_info "Running indexer smoke tests..."
 
   # Test 1: Indexer status
-  if curl -s "$endpoint/status" | grep -q '"status"'; then
+  if curl "${CURL_OPTS[@]}" -s "$endpoint/status" | grep -q '"status"'; then
     log_success "✓ Indexer status endpoint responding"
   else
     log_error "✗ Indexer status endpoint failed"
@@ -102,7 +105,7 @@ run_indexer_tests() {
   fi
 
   # Test 2: Blockchain sync status
-  if curl -s "$endpoint/sync-status" | grep -q '"synced"'; then
+  if curl "${CURL_OPTS[@]}" -s "$endpoint/sync-status" | grep -q '"synced"'; then
     log_success "✓ Sync status endpoint responding"
   else
     log_error "✗ Sync status endpoint failed"
@@ -110,7 +113,7 @@ run_indexer_tests() {
   fi
 
   # Test 3: Last indexed ledger
-  if curl -s "$endpoint/ledger/latest" | grep -q '"ledger_number"'; then
+  if curl "${CURL_OPTS[@]}" -s "$endpoint/ledger/latest" | grep -q '"ledger_number"'; then
     log_success "✓ Latest ledger endpoint responding"
   else
     log_error "✗ Latest ledger endpoint failed"
@@ -127,7 +130,7 @@ run_dashboard_tests() {
   log_info "Running dashboard smoke tests..."
 
   # Test 1: Dashboard loads
-  if curl -s "$endpoint" | grep -q '<!DOCTYPE html'; then
+  if curl "${CURL_OPTS[@]}" -s "$endpoint" | grep -q '<!DOCTYPE html'; then
     log_success "✓ Dashboard HTML loads successfully"
   else
     log_error "✗ Dashboard failed to load"
@@ -135,7 +138,7 @@ run_dashboard_tests() {
   fi
 
   # Test 2: API configuration
-  if curl -s "$endpoint/config" | grep -q '"apiEndpoint"'; then
+  if curl "${CURL_OPTS[@]}" -s "$endpoint/config" | grep -q '"apiEndpoint"'; then
     log_success "✓ API configuration endpoint responding"
   else
     log_error "✗ API configuration endpoint failed"
@@ -143,7 +146,7 @@ run_dashboard_tests() {
   fi
 
   # Test 3: Static assets
-  if curl -s -I "$endpoint/static/app.js" | grep -q "200 OK"; then
+  if curl "${CURL_OPTS[@]}" -s -I "$endpoint/static/app.js" | grep -q "200 OK"; then
     log_success "✓ Static assets serving correctly"
   else
     log_error "✗ Static assets not found"

@@ -6,6 +6,9 @@
 
 set -euo pipefail
 
+# shellcheck source=lib/curl-opts.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/curl-opts.sh"
+
 COMPONENT="${1:-}"
 ENVIRONMENT="${2:-staging}"
 DURATION_SECONDS="${3:-300}"
@@ -53,7 +56,7 @@ collect_metrics() {
   local query="component=\"$component\" AND timestamp >= $start_time AND timestamp <= $end_time"
 
   # Query Prometheus/metrics system
-  local metrics=$(curl -s "${metrics_endpoint}/query" \
+  local metrics=$(curl "${CURL_OPTS[@]}" -s "${metrics_endpoint}/query" \
     --data-urlencode "query=$query" \
     2>/dev/null || echo '{}')
 
@@ -69,7 +72,7 @@ analyze_error_rate() {
 
   # Query error rate
   local error_query="rate(errors_total{component=\"$component\"}[5m])"
-  local error_rate=$(curl -s "${metrics_endpoint}/query" \
+  local error_rate=$(curl "${CURL_OPTS[@]}" -s "${metrics_endpoint}/query" \
     --data-urlencode "query=$error_query" 2>/dev/null | \
     grep -oP '"value":\s*"\K[^"]+' | head -1 || echo "0")
 
@@ -93,7 +96,7 @@ analyze_latency() {
 
   # Query P95 latency
   local latency_query="histogram_quantile(0.95, rate(request_duration_ms{component=\"$component\"}[5m]))"
-  local p95_latency=$(curl -s "${metrics_endpoint}/query" \
+  local p95_latency=$(curl "${CURL_OPTS[@]}" -s "${metrics_endpoint}/query" \
     --data-urlencode "query=$latency_query" 2>/dev/null | \
     grep -oP '"value":\s*"\K[^"]+' | head -1 || echo "0")
 
@@ -116,13 +119,13 @@ analyze_resource_usage() {
 
   # Query CPU usage
   local cpu_query="rate(cpu_usage_seconds_total{component=\"$component\"}[5m])"
-  local cpu_usage=$(curl -s "${metrics_endpoint}/query" \
+  local cpu_usage=$(curl "${CURL_OPTS[@]}" -s "${metrics_endpoint}/query" \
     --data-urlencode "query=$cpu_query" 2>/dev/null | \
     grep -oP '"value":\s*"\K[^"]+' | head -1 || echo "0")
 
   # Query memory usage
   local mem_query="memory_usage_bytes{component=\"$component\"}"
-  local memory_usage=$(curl -s "${metrics_endpoint}/query" \
+  local memory_usage=$(curl "${CURL_OPTS[@]}" -s "${metrics_endpoint}/query" \
     --data-urlencode "query=$mem_query" 2>/dev/null | \
     grep -oP '"value":\s*"\K[^"]+' | head -1 || echo "0")
 
