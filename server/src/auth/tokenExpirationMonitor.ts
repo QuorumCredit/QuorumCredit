@@ -4,7 +4,12 @@
  * Monitors token expiration, sends warnings, and tracks authentication failures.
  */
 
-export interface TokenExpirationEvent {
+/**
+ * Issue #2287: the monitor keeps only a non-reversible subject identifier (see
+ * `apiKeySubject` in auth/tokens.ts), never a raw API key. Subjects are stripped from
+ * every value returned to callers, so monitor responses carry no subject at all.
+ */
+interface StoredTokenEvent {
   jti: string;
   expiresAt: number;
   subject: string;
@@ -13,11 +18,17 @@ export interface TokenExpirationEvent {
   warningsSent: { level: string; timestamp: number }[];
 }
 
+export type TokenExpirationEvent = Omit<StoredTokenEvent, "subject">;
+
 export interface AuthenticationFailure {
   timestamp: number;
   reason: "invalid_key" | "invalid_signature" | "expired_token" | "revoked_token" | "rate_limited";
   sourceIp: string;
-  subject?: string;
+}
+
+function publicEvent(event: StoredTokenEvent): TokenExpirationEvent {
+  const { subject: _subject, ...rest } = event;
+  return { ...rest, warningsSent: rest.warningsSent.map((w) => ({ ...w })) };
 }
 
 export interface ExpirationWarning {
@@ -29,7 +40,7 @@ export interface ExpirationWarning {
 }
 
 class TokenExpirationMonitor {
-  private tokenRegistry = new Map<string, TokenExpirationEvent>();
+  private tokenRegistry = new Map<string, StoredTokenEvent>();
   private authFailures: AuthenticationFailure[] = [];
   private expirationWarnings: ExpirationWarning[] = [];
   private maxFailuresPerIp = 10;
@@ -44,7 +55,7 @@ class TokenExpirationMonitor {
     subject: string,
     issuedAt: number
   ): TokenExpirationEvent {
-    const event: TokenExpirationEvent = {
+    const event: StoredTokenEvent = {
       jti,
       expiresAt,
       subject,
@@ -54,14 +65,15 @@ class TokenExpirationMonitor {
     };
 
     this.tokenRegistry.set(jti, event);
-    return event;
+    return publicEvent(event);
   }
 
   /**
-   * Get token expiration info
+   * Get token expiration info (subject omitted)
    */
   getTokenInfo(jti: string): TokenExpirationEvent | undefined {
-    return this.tokenRegistry.get(jti);
+    const event = this.tokenRegistry.get(jti);
+    return event ? publicEvent(event) : undefined;
   }
 
   /**
@@ -136,18 +148,14 @@ class TokenExpirationMonitor {
   }
 
   /**
-   * Record an authentication failure
+   * Record an authentication failure. Takes no subject: the attempted credential is
+   * never stored, so failed guesses cannot be read back from memory or responses.
    */
-  recordFailure(
-    reason: AuthenticationFailure["reason"],
-    sourceIp: string,
-    subject?: string
-  ): void {
+  recordFailure(reason: AuthenticationFailure["reason"], sourceIp: string): void {
     const failure: AuthenticationFailure = {
       timestamp: Date.now(),
       reason,
       sourceIp,
-      subject,
     };
 
     this.authFailures.push(failure);
@@ -197,7 +205,6 @@ class TokenExpirationMonitor {
       active: active.length,
       expiringTokens: expiringSoon.map((t) => ({
         jti: t.jti,
-        subject: t.subject,
         expiresIn: Math.floor((t.expiresAt - now) / 1000),
       })),
     };

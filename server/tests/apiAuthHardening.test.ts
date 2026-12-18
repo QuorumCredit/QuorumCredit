@@ -261,3 +261,69 @@ describe("bearer tokens do not embed the API key (#2286)", () => {
     if (result.valid) expect(result.payload.role).toBe("operator");
   });
 });
+
+// ── #2287: the token monitor never retains or returns raw keys ─────────────
+
+import { tokenExpirationMonitor } from "../src/auth/tokenExpirationMonitor.js";
+
+describe("token expiration monitor holds no raw keys (#2287)", () => {
+  it("omits subjects from registered-token and token-info responses", () => {
+    const now = Date.now();
+    const registered = tokenExpirationMonitor.registerToken("jti-2287-a", now + 3_600_000, "key_abc", now);
+    expect(registered).not.toHaveProperty("subject");
+    const info = tokenExpirationMonitor.getTokenInfo("jti-2287-a");
+    expect(info).toBeDefined();
+    expect(info).not.toHaveProperty("subject");
+  });
+
+  it("omits subjects from expiring-token status", () => {
+    const now = Date.now();
+    tokenExpirationMonitor.registerToken("jti-2287-soon", now + 60_000, "key_soonsubject", now);
+    const status = tokenExpirationMonitor.getExpirationStatus();
+    const soon = status.expiringTokens.find((t) => t.jti === "jti-2287-soon");
+    expect(soon).toBeDefined();
+    expect(soon).not.toHaveProperty("subject");
+    expect(JSON.stringify(status)).not.toContain("key_soonsubject");
+  });
+
+  it("does not keep the attempted credential for failed authentications", () => {
+    tokenExpirationMonitor.recordFailure("invalid_key", "10.2.3.4");
+    const failures = tokenExpirationMonitor.getRecentFailures("10.2.3.4");
+    expect(failures.length).toBeGreaterThan(0);
+    for (const f of failures) expect(f).not.toHaveProperty("subject");
+  });
+});
+
+describe("token monitor HTTP responses never expose keys (#2287)", () => {
+  it("a failed login does not echo the attempted key into monitor output", async () => {
+    const guess = "attempted-guess-should-not-leak-9f3";
+    const failed = await postJson("/api/auth/token", { apiKey: guess });
+    expect(failed.status).toBe(401);
+
+    const status = await fetch(`${baseUrl}/auth/tokens/status`, {
+      headers: { authorization: bearer(undefined, "operator") },
+    });
+    expect(status.status).toBe(200);
+    expect(await status.text()).not.toContain(guess);
+  });
+
+  it("status and token info omit the subject and never contain the raw key", async () => {
+    const issued = await postJson("/api/auth/token", { apiKey: OPERATOR_KEY });
+    expect(issued.status).toBe(200);
+    const { jti } = (await issued.json()) as { jti: string };
+    const subject = apiKeySubject(SECRET, OPERATOR_KEY);
+
+    const operator = { authorization: bearer(undefined, "operator") };
+    const info = await fetch(`${baseUrl}/auth/tokens/${jti}/info`, { headers: operator });
+    expect(info.status).toBe(200);
+    const infoText = await info.text();
+    expect(infoText).not.toContain("subject");
+    expect(infoText).not.toContain(subject);
+    expect(infoText).not.toContain(OPERATOR_KEY);
+
+    const status = await fetch(`${baseUrl}/auth/tokens/status`, { headers: operator });
+    const statusText = await status.text();
+    expect(statusText).not.toContain(subject);
+    expect(statusText).not.toContain(OPERATOR_KEY);
+  });
+});

@@ -863,13 +863,14 @@ function dispatchHttpRequest(
       if (!keyStore.isValid(body.apiKey)) {
         const blocked = await rateLimiter.recordFailure(sourceIp);
 
-        // Issue #1593: Record authentication failure
-        tokenExpirationMonitor.recordFailure("invalid_key", sourceIp, body.apiKey);
+        // Issue #1593: Record authentication failure. Issue #2287: the attempted key is
+        // deliberately not recorded.
+        tokenExpirationMonitor.recordFailure("invalid_key", sourceIp);
 
         metrics.incCounter("qc_auth_failures_total");
         if (blocked) {
           // Issue #1593: Record rate limit event
-          tokenExpirationMonitor.recordFailure("rate_limited", sourceIp, body.apiKey);
+          tokenExpirationMonitor.recordFailure("rate_limited", sourceIp);
           res.writeHead(429, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "too many failed attempts — try again later" }));
         } else {
