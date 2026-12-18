@@ -66,6 +66,10 @@ report healthy.
 | `BRIDGE_POLL_INTERVAL_MS` | `250` | How often the bridge polls the indexer DB for new rows |
 | `LEADER_LOCK_TTL_MS` | `5000` | Bridge leader-lock lease duration |
 | `INSTANCE_ID` | random | Identifies this replica in logs/leader election |
+| `RELAY_SERVER_PORT` | unset | Starts the relay server (see *Relay for multi-instance without Redis*) on this port |
+| `RELAY_SERVER_HOST` | `127.0.0.1` | Bind address for the relay server |
+| `RELAY_PORT` | unset | Connects this instance to a relay on this port when `REDIS_URL` is unset |
+| `RELAY_HOST` | `127.0.0.1` | Host of the relay this instance connects to |
 
 ## Protocol
 
@@ -138,6 +142,31 @@ decoded (a borrower-keyed synthetic id, cumulative repay tracking, no fabricated
 deadline/voucher data), documented in that file. Full fidelity requires teaching the
 indexer's decoder about the complete LoanRecord ABI — a Rust change to
 `tools/indexer` that deserves its own review and is out of scope here.
+
+## Relay for multi-instance without Redis
+
+The relay is a small newline-delimited JSON pub/sub and lock server
+(`src/pubsub/relayServer.ts`). It lets instances share events and the bridge leader lock
+without Redis. It is **not** a Redis replacement and has no authentication, so bind it only
+to a trusted network. Production deployments should use `REDIS_URL`.
+
+Configure one instance to run the relay and the others to connect to it:
+
+```bash
+# Relay host (runs the server, listens on loopback by default)
+RELAY_SERVER_PORT=7001 npm start
+
+# Each other instance (same host, or set RELAY_HOST / RELAY_SERVER_HOST for another host)
+RELAY_PORT=7001 npm start
+```
+
+Rules:
+- `REDIS_URL` takes precedence. When it is set, `RELAY_PORT` is ignored.
+- With neither set, the instance uses an in-process bus, which is not multi-instance-safe.
+- To reach the relay from another host, set `RELAY_SERVER_HOST=0.0.0.0` (or a specific
+  interface) on the relay host and `RELAY_HOST` on clients. Only do this on a network you
+  trust.
+- The relay process logs a warning at startup to make the unauthenticated mode visible.
 
 ## Tests
 

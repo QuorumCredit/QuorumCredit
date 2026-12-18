@@ -9,7 +9,7 @@ echo "=== git branch ==="
 git branch --show-current
 
 echo "=== git diff stat ==="
-git diff origin/main...HEAD --stat || true
+git diff origin/main...HEAD --stat || echo "(diff stat unavailable: origin/main not fetched)"
 
 echo "=== cargo-mutants check ==="
 if ! command -v cargo-mutants &>/dev/null; then

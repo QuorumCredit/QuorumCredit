@@ -161,11 +161,11 @@ if [ -f "$INDEXER_DB_PATH" ]; then
     echo "Deriving borrower address set from indexer DB: $INDEXER_DB_PATH"
     if [ -n "$INDEXER_BIN" ]; then
         "$INDEXER_BIN" --contract-id "$CONTRACT_ID" --db-path "$INDEXER_DB_PATH" \
-            --export-addresses >> "$DERIVED_ADDRESSES_FILE" 2>/dev/null || true
+            --export-addresses >> "$DERIVED_ADDRESSES_FILE" 2>/dev/null || echo "Warning: indexer address export failed; continuing with other sources." >&2
     elif command -v cargo &>/dev/null; then
         (cd "$PROJECT_ROOT" && cargo run --quiet -p quorum-credit-indexer --release -- \
             --contract-id "$CONTRACT_ID" --db-path "$INDEXER_DB_PATH" \
-            --export-addresses) >> "$DERIVED_ADDRESSES_FILE" 2>/dev/null || true
+            --export-addresses) >> "$DERIVED_ADDRESSES_FILE" 2>/dev/null || echo "Warning: cargo indexer address export failed; continuing with other sources." >&2
     elif command -v sqlite3 &>/dev/null; then
         # Fallback: query the indexer's SQLite views directly (schema documented
         # in docs/event-indexing-guide.md) if neither the built binary nor cargo
@@ -176,7 +176,7 @@ if [ -f "$INDEXER_DB_PATH" ]; then
                UNION
                SELECT json_extract(value_json,'\$.borrower') AS borrower FROM events WHERE category='vouch'
              ) WHERE borrower IS NOT NULL ORDER BY borrower;" \
-            >> "$DERIVED_ADDRESSES_FILE" 2>/dev/null || true
+            >> "$DERIVED_ADDRESSES_FILE" 2>/dev/null || echo "Warning: sqlite3 address query failed; continuing with other sources." >&2
     else
         echo "Warning: indexer DB found but no indexer binary, cargo, or sqlite3 available to query it." >&2
     fi

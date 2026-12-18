@@ -162,3 +162,59 @@ describe("LoanProjector", () => {
     expect(loan?.vouchers[1]).toEqual({ voucher: "ddeeff", stake: 0, vouch_timestamp: 0 });
   });
 });
+
+describe("LoanProjector retention (#2292)", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const at = (ms: number) => new Date(ms).toISOString();
+
+  it("evicts a terminal loan once the retention window has passed", () => {
+    const p = new LoanProjector({ terminalRetentionMs: DAY_MS });
+    const t0 = Date.UTC(2026, 0, 1);
+    p.applyEvent(ev({ id: 1, ledgerClosedAt: at(t0), category: "loan", action: "request", value: { borrower: "B1", amount_stroops: 100, loan_id: 1 } }));
+    p.applyEvent(ev({ id: 2, ledgerClosedAt: at(t0 + 1000), category: "loan", action: "repay", value: { borrower: "B1", payment_stroops: 100, loan_id: 1 } }));
+    expect(p.get("B1")?.status).toBe("Repaid");
+
+    // Another borrower's event two days later advances the clock past the window.
+    p.applyEvent(ev({ id: 3, ledgerClosedAt: at(t0 + 2 * DAY_MS), category: "loan", action: "request", value: { borrower: "B2", amount_stroops: 100, loan_id: 2 } }));
+    expect(p.get("B1")).toBeUndefined();
+    expect(p.getAll().map((l) => l.id)).toEqual([2]);
+  });
+
+  it("keeps a terminal loan that is still inside the retention window", () => {
+    const p = new LoanProjector({ terminalRetentionMs: DAY_MS });
+    const t0 = Date.UTC(2026, 0, 1);
+    p.applyEvent(ev({ id: 1, ledgerClosedAt: at(t0), category: "loan", action: "request", value: { borrower: "B1", amount_stroops: 100, loan_id: 1 } }));
+    p.applyEvent(ev({ id: 2, ledgerClosedAt: at(t0 + 1000), category: "loan", action: "slash", value: { borrower: "B1", loan_id: 1 } }));
+    p.applyEvent(ev({ id: 3, ledgerClosedAt: at(t0 + DAY_MS / 2), category: "loan", action: "request", value: { borrower: "B2", amount_stroops: 100, loan_id: 2 } }));
+    expect(p.get("B1")?.status).toBe("Defaulted");
+    expect(p.size).toBe(2);
+  });
+
+  it("prefers an active loan over a terminal one for the same borrower", () => {
+    const p = new LoanProjector();
+    p.applyEvent(ev({ id: 1, category: "loan", action: "request", value: { borrower: "B1", amount_stroops: 100, loan_id: 1 } }));
+    p.applyEvent(ev({ id: 2, category: "loan", action: "repay", value: { borrower: "B1", payment_stroops: 100, loan_id: 1 } }));
+    p.applyEvent(ev({ id: 3, category: "loan", action: "request", value: { borrower: "B1", amount_stroops: 500, loan_id: 7 } }));
+    expect(p.get("B1")?.id).toBe(7);
+    expect(p.get("B1")?.status).toBe("Active");
+  });
+
+  it("keeps memory bounded across many simulated loans", () => {
+    const retention = DAY_MS;
+    const p = new LoanProjector({ terminalRetentionMs: retention });
+    const start = Date.UTC(2026, 0, 1);
+    const total = 50_000;
+    // One loan per minute, each repaid a minute later: far more loans than the retention
+    // window can hold, so the projector must evict as it goes.
+    for (let i = 0; i < total; i++) {
+      const borrower = `B${i}`;
+      const requestedAt = start + i * 60_000;
+      p.applyEvent(ev({ id: i * 2, ledgerClosedAt: at(requestedAt), category: "loan", action: "request", value: { borrower, amount_stroops: 100, loan_id: i } }));
+      p.applyEvent(ev({ id: i * 2 + 1, ledgerClosedAt: at(requestedAt + 60_000), category: "loan", action: "repay", value: { borrower, payment_stroops: 100, loan_id: i } }));
+    }
+    const windowLoans = Math.ceil(retention / 60_000) + 1;
+    expect(p.size).toBeLessThanOrEqual(windowLoans);
+    expect(p.get(`B${total - 1}`)?.status).toBe("Repaid");
+    expect(p.get("B0")).toBeUndefined();
+  });
+});
