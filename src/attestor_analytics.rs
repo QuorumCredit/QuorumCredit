@@ -10,7 +10,7 @@ extern crate alloc;
 
 use crate::errors::ContractError;
 use crate::types::DataKey;
-use soroban_sdk::{contracttype, Address, Env, String, Vec};
+use soroban_sdk::{contracttype, symbol_short, Address, Env, String, Vec};
 
 // ── Issue #1607: Attestor Collusion Detection ─────────────────────────────────────
 
@@ -111,7 +111,7 @@ fn get_attestor_concordance(
     }
 }
 
-/// Records a collusion alert in the audit log.
+/// Records a collusion alert in the audit log and emits a collusion-alert event.
 fn record_collusion_alert(
     env: &Env,
     attestor_a: &Address,
@@ -134,6 +134,11 @@ fn record_collusion_alert(
     env.storage()
         .instance()
         .set(&DataKey::LastCollusionCheckLedger, &ledger);
+
+    env.events().publish(
+        (symbol_short!("collusion"), attestor_a.clone(), attestor_b.clone()),
+        (concordance, ledger, timestamp),
+    );
 
     Ok(())
 }
@@ -534,4 +539,59 @@ pub fn get_attestor_location(
     env.storage()
         .persistent()
         .get(&DataKey::AttestorLocation(attestor.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    #[test]
+    fn concordance_spike_writes_collusion_alert() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let slice_id: u64 = 1;
+        let attestor_a = Address::generate(&env);
+        let attestor_b = Address::generate(&env);
+
+        let mut members: Vec<Address> = Vec::new(&env);
+        members.push_back(attestor_a.clone());
+        members.push_back(attestor_b.clone());
+        env.storage()
+            .persistent()
+            .set(&DataKey::AttestorSliceMembers(slice_id), &members);
+
+        let record = ConcordanceRecord {
+            attestor_a: attestor_a.clone(),
+            attestor_b: attestor_b.clone(),
+            concordance_score: COLLUSION_THRESHOLD + 0.05,
+            observation_count: 10,
+            last_updated: env.ledger().timestamp(),
+        };
+        env.storage().persistent().set(
+            &DataKey::AttestorConcordance(attestor_a.clone(), attestor_b.clone()),
+            &record,
+        );
+
+        let pairs = detect_attestor_collusion(&env, slice_id).unwrap();
+        assert_eq!(pairs.len(), 1);
+
+        let timestamp = env.ledger().timestamp();
+        let alert_key = DataKey::CollusionAlert(
+            attestor_a.clone(),
+            attestor_b.clone(),
+            timestamp,
+        );
+        let alert: Option<(f32, u32)> = env.storage().persistent().get(&alert_key);
+        assert!(alert.is_some());
+        let (score, _ledger) = alert.unwrap();
+        assert!(score >= COLLUSION_THRESHOLD);
+
+        let last_check: Option<u32> = env
+            .storage()
+            .instance()
+            .get(&DataKey::LastCollusionCheckLedger);
+        assert_eq!(last_check, Some(env.ledger().sequence()));
+    }
 }

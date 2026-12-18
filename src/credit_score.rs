@@ -410,6 +410,51 @@ pub fn get_credit_score(env: Env, borrower: Address) -> Option<CreditScore> {
         .get(&DataKey::CreditScore(borrower))
 }
 
+/// Issue #2241: External credit score integration.
+///
+/// External credit scores are an optional, admin-supplied override that an
+/// off-chain oracle may publish for a borrower. They are stored under
+/// `DataKey::ExternalCreditScore(borrower)` and are **never** read by the
+/// on-chain scoring path (`calculate_credit_score` / `get_credit_score`):
+/// the on-chain `CreditScore` remains the single source of truth for tier
+/// rewards and loan terms. Integrators that want to consume an external
+/// score must call `get_external_credit_score` explicitly and decide their
+/// own precedence rules.
+///
+/// Admin-gated setter for a borrower's external credit score.
+pub fn set_external_credit_score(
+    env: Env,
+    admin_signers: Vec<Address>,
+    borrower: Address,
+    score: u32,
+) -> Result<(), ContractError> {
+    crate::helpers::require_admin_approval(&env, &admin_signers);
+
+    if score > 1000 {
+        return Err(ContractError::InvalidCreditConfig);
+    }
+
+    env.storage()
+        .persistent()
+        .set(&DataKey::ExternalCreditScore(borrower.clone()), &score);
+
+    env.events().publish(
+        (symbol_short!("credit"), symbol_short!("extscore")),
+        (borrower, score),
+    );
+
+    Ok(())
+}
+
+/// Issue #2241: Read a borrower's externally supplied credit score, if any.
+/// Returns `None` when no external score has been published; callers should
+/// fall back to the on-chain `get_credit_score` value.
+pub fn get_external_credit_score(env: Env, borrower: Address) -> Option<u32> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ExternalCreditScore(borrower))
+}
+
 /// Get tier rewards for a given credit tier.
 pub fn get_tier_rewards(env: Env, tier: CreditTier) -> TierRewards {
     let config = get_credit_score_config(&env);
