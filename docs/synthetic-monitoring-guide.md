@@ -2,6 +2,13 @@
 
 > Issue #1236 — Periodic synthetic health checks for QuorumCredit.
 
+> **Removed on-chain (issue #2259).** The on-chain probe module `src/synthetic_monitoring.rs`
+> was deleted. It was never compiled into the crate, and its "steps" only checked
+> arithmetic preconditions rather than exercising real contract state, so an on-chain
+> `Healthy` status would overstate actual health. Synthetic checks, if you run them,
+> must run off-chain against a live or shadow deployment. The on-chain sections below
+> describe the removed design and are kept for reference only.
+
 ---
 
 ## Overview

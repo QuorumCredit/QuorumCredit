@@ -199,6 +199,12 @@ mod loan_cart_test;
 mod repay_validation_test;
 mod sbt_stake_not_unlocked_test;
 mod sbt_marketplace_ownership_test;
+#[cfg(test)]
+mod sbt_privacy_modes_abi_test;
+#[cfg(test)]
+mod metadata_encryption_abi_test;
+#[cfg(test)]
+mod sbt_group_abi_test;
 mod weighted_stake_overflow_test;
 mod diversification_empty_history_test;
 mod loan_accrued_interest_overflow_test;
@@ -3485,6 +3491,148 @@ impl QuorumCreditContract {
         permission: u32,
     ) -> Result<(), ContractError> {
         field_permissions::set_default_field_permission(&env, &credential_id, permission)
+    }
+
+    // ── Issue #2257: SBT privacy modes exposed through the contract ABI ──────
+
+    /// Set the privacy mode (`Public`, `FriendsOnly`, `Private`) for an SBT.
+    /// The first call for an `sbt_id` establishes `holder`; later calls must come
+    /// from that holder.
+    pub fn set_sbt_privacy_mode(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        mode: sbt_privacy_modes::PrivacyMode,
+    ) -> Result<(), ContractError> {
+        sbt_privacy_modes::set_sbt_privacy_mode(&env, holder, sbt_id, mode)
+    }
+
+    /// Add `friend` to the SBT's allow-list used by `FriendsOnly` mode. Holder only.
+    pub fn add_sbt_friend(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        friend: Address,
+    ) -> Result<(), ContractError> {
+        sbt_privacy_modes::add_sbt_friend(&env, holder, sbt_id, friend)
+    }
+
+    /// Remove `friend` from the SBT's allow-list. Holder only.
+    pub fn remove_sbt_friend(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        friend: Address,
+    ) -> Result<(), ContractError> {
+        sbt_privacy_modes::remove_sbt_friend(&env, holder, sbt_id, friend)
+    }
+
+    /// Whether `viewer` may see the SBT's details under its current privacy mode.
+    /// `viewer` must authorize the call, so the friends list cannot be probed
+    /// for an address that does not sign.
+    pub fn check_sbt_access(env: Env, sbt_id: u64, viewer: Address) -> bool {
+        viewer.require_auth();
+        sbt_privacy_modes::check_sbt_access(&env, sbt_id, viewer)
+    }
+
+    /// Read the full privacy record for an SBT. Returns `UnauthorizedCaller` when
+    /// `viewer` is not allowed to see it under the current mode.
+    pub fn get_sbt_privacy_record(
+        env: Env,
+        sbt_id: u64,
+        viewer: Address,
+    ) -> Result<sbt_privacy_modes::SbtPrivacyRecord, ContractError> {
+        viewer.require_auth();
+        if !sbt_privacy_modes::check_sbt_access(&env, sbt_id, viewer) {
+            return Err(ContractError::UnauthorizedCaller);
+        }
+        sbt_privacy_modes::get_sbt_privacy_record(&env, sbt_id)
+    }
+
+    /// Read the bounded mode-change history for an SBT, under the same access
+    /// rule as `get_sbt_privacy_record`.
+    pub fn get_sbt_privacy_history(
+        env: Env,
+        sbt_id: u64,
+        viewer: Address,
+    ) -> Result<Vec<sbt_privacy_modes::SbtPrivacyHistoryEntry>, ContractError> {
+        viewer.require_auth();
+        if !sbt_privacy_modes::check_sbt_access(&env, sbt_id, viewer) {
+            return Err(ContractError::UnauthorizedCaller);
+        }
+        sbt_privacy_modes::get_sbt_privacy_history(&env, sbt_id)
+    }
+
+    // ── Issue #2258: metadata encryption key rotation exposed through the ABI ──
+
+    /// Rotate the metadata encryption key for a credential, moving the stored
+    /// ciphertext from `old_key` to `new_key` and bumping the key version.
+    /// Requires admin approval. Returns the new key version.
+    pub fn rotate_encryption_key(
+        env: Env,
+        admin_signers: Vec<Address>,
+        credential_id: Address,
+        old_key: Bytes,
+        new_key: Bytes,
+    ) -> Result<u32, ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        metadata_encryption::rotate_encryption_key(env, credential_id, old_key, new_key)
+    }
+
+    /// Current metadata key version for a credential (1 if never rotated).
+    pub fn get_current_key_version(env: Env, credential_id: Address) -> u32 {
+        metadata_encryption::get_current_key_version(env, credential_id)
+    }
+
+    /// Activation record for a metadata key version.
+    pub fn get_key_version_info(
+        env: Env,
+        version: u32,
+    ) -> Result<metadata_encryption::EncryptionKeyVersion, ContractError> {
+        metadata_encryption::get_key_version_info(env, version)
+    }
+
+    // ── Issue #2260: group SBTs exposed through the contract ABI ──────────────
+
+    /// Create a group-owned SBT. `caller` must authorize and must be one of `owners`.
+    /// Returns the new group id.
+    pub fn create_group_sbt(
+        env: Env,
+        caller: Address,
+        owners: Vec<Address>,
+        metadata: Bytes,
+    ) -> Result<u64, ContractError> {
+        sbt_group::create_group_sbt(&env, caller, owners, metadata)
+    }
+
+    /// Open a proposal to add or remove `target` from a group. Only current owners
+    /// may propose. The proposer's approval is counted automatically. Returns the
+    /// proposal id.
+    pub fn propose_group_membership_change(
+        env: Env,
+        proposer: Address,
+        group_id: u64,
+        target: Address,
+        action: sbt_group::MembershipAction,
+    ) -> Result<u64, ContractError> {
+        sbt_group::propose_group_membership_change(&env, proposer, group_id, target, action)
+    }
+
+    /// Cast an owner's vote on a membership proposal. The change executes once
+    /// approvals reach a strict majority of current owners.
+    pub fn vote_group_membership(
+        env: Env,
+        voter: Address,
+        group_id: u64,
+        proposal_id: u64,
+        approve: bool,
+    ) -> Result<(), ContractError> {
+        sbt_group::vote_group_membership(&env, voter, group_id, proposal_id, approve)
+    }
+
+    /// Read a group SBT record.
+    pub fn get_group_sbt(env: Env, group_id: u64) -> Result<sbt_group::GroupSbt, ContractError> {
+        sbt_group::get_group_sbt(&env, group_id)
     }
 }
 
