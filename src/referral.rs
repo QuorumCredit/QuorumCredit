@@ -124,6 +124,18 @@ pub fn get_referrer_by_code(env: Env, code: BytesN<32>) -> Option<Address> {
         .get(&DataKey::ReferralCodeOwner(code))
 }
 
+/// Issue #2236: Look up the referrer who owns a given referral code,
+/// returning `ContractError::ReferralCodeNotFound` when the code is unknown.
+pub fn get_referrer_by_code_checked(
+    env: Env,
+    code: BytesN<32>,
+) -> Result<Address, ContractError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ReferralCodeOwner(code))
+        .ok_or(ContractError::ReferralCodeNotFound)
+}
+
 /// Issue #1247: Distribute a referral reward to the referrer of `borrower`.
 ///
 /// Called internally from the repayment path on the **first** repayment of a

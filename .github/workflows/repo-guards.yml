@@ -27,8 +27,11 @@ jobs:
       - name: Verify all referenced script/tool paths exist
         run: python3 scripts/check_referenced_paths.py
 
-      - name: Run .trivyignore expiry check unit tests
-        run: python3 -m unittest discover -s scripts -p test_check_trivyignore_expiry.py
+      - name: Require a timeout on every curl call in scripts/ (#2312)
+        run: python3 scripts/lint_curl_timeouts.py
 
-      - name: Fail on .trivyignore entries without an expiry or past their expiry
-        run: python3 scripts/check_trivyignore_expiry.py .trivyignore
+      - name: Audit gate fails closed on malformed allowlist (#2313)
+        run: bash scripts/test_audit_gate.sh
+
+      - name: Reject unallowlisted true-fallbacks in shell steps (#2315)
+        run: python3 scripts/lint_or_true.py

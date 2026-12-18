@@ -295,3 +295,114 @@ fn test_priority_fee_cap_scales_with_stake() {
     let result = client.try_request_withdrawal(&voucher, &borrower, &(max_fee_large + 1));
     assert!(result.is_err());
 }
+
+/// Test: Partial withdrawal requests are queued with the same priority-fee ordering
+/// as full withdrawal requests.
+#[test]
+fn test_partial_withdrawal_queue_priority_ordering() {
+    let env = Env::default();
+    let (contract_id, token, _deployer, _admin) = setup_contract(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    let voucher1 = Address::generate(&env);
+    let voucher2 = Address::generate(&env);
+    let voucher3 = Address::generate(&env);
+    let borrower = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token).mint(&voucher1, &10_000_000);
+    StellarAssetClient::new(&env, &token).mint(&voucher2, &10_000_000);
+    StellarAssetClient::new(&env, &token).mint(&voucher3, &10_000_000);
+
+    client.vouch(&voucher1, &borrower, &1_000_000, &token, &0);
+    client.vouch(&voucher2, &borrower, &1_000_000, &token, &0);
+    client.vouch(&voucher3, &borrower, &1_000_000, &token, &0);
+
+    // Active loan makes withdrawals queueable
+    StellarAssetClient::new(&env, &token).mint(&borrower, &1_000_000);
+    client.borrow(&borrower, &2_000_000, &token, &0, &None);
+
+    // Queue partial withdrawals with different fees
+    client.request_partial_withdrawal(&voucher1, &borrower, &500_000, &500);
+    client.request_partial_withdrawal(&voucher2, &borrower, &500_000, &1_500);
+    client.request_partial_withdrawal(&voucher3, &borrower, &500_000, &1_000);
+
+    let queue = client.get_withdrawal_queue(&borrower);
+    assert_eq!(queue.len(), 3);
+
+    // Same descending fee ordering as full withdrawals
+    assert_eq!(queue.get(0).unwrap().voucher, voucher2);
+    assert_eq!(queue.get(1).unwrap().voucher, voucher3);
+    assert_eq!(queue.get(2).unwrap().voucher, voucher1);
+
+    // Partial entries are flagged as partial and carry their requested amount
+    for i in 0..3 {
+        let entry = queue.get(i).unwrap();
+        assert!(entry.partial, "entry should be marked partial");
+        assert_eq!(entry.amount, 500_000);
+    }
+}
+
+/// Test: Partial withdrawal during an active loan does not bypass the queue;
+/// the stake remains locked until the queue is processed.
+#[test]
+fn test_partial_withdrawal_does_not_bypass_queue() {
+    let env = Env::default();
+    let (contract_id, token, _deployer, _admin) = setup_contract(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    let voucher = Address::generate(&env);
+    let borrower = Address::generate(&env);
+    let stake = 1_000_000_i128;
+
+    StellarAssetClient::new(&env, &token).mint(&voucher, &10_000_000);
+    client.vouch(&voucher, &borrower, &stake, &token, &0);
+
+    StellarAssetClient::new(&env, &token).mint(&borrower, &1_000_000);
+    client.borrow(&borrower, &2_000_000, &token, &0, &None);
+
+    let balance_before = StellarAssetClient::new(&env, &token).balance(&voucher);
+
+    // Request a partial withdrawal while the loan is active
+    client.request_partial_withdrawal(&voucher, &borrower, &400_000, &1_000);
+
+    // No funds should have been released yet
+    let balance_after = StellarAssetClient::new(&env, &token).balance(&voucher);
+    assert_eq!(balance_before, balance_after);
+
+    // The request must be present in the queue
+    let queue = client.get_withdrawal_queue(&borrower);
+    assert_eq!(queue.len(), 1);
+    let entry = queue.get(0).unwrap();
+    assert_eq!(entry.voucher, voucher);
+    assert!(entry.partial);
+    assert_eq!(entry.amount, 400_000);
+    assert_eq!(entry.priority_fee, 1_000);
+}
+
+/// Test: Partial withdrawal respects the same priority fee cap as full withdrawal.
+#[test]
+fn test_partial_withdrawal_priority_fee_cap() {
+    let env = Env::default();
+    let (contract_id, token, _deployer, _admin) = setup_contract(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    let voucher = Address::generate(&env);
+    let borrower = Address::generate(&env);
+    let stake = 1_000_000_i128;
+
+    StellarAssetClient::new(&env, &token).mint(&voucher, &100_000_000);
+    client.vouch(&voucher, &borrower, &stake, &token, &0);
+
+    StellarAssetClient::new(&env, &token).mint(&borrower, &1_000_000);
+    client.borrow(&borrower, &2_000_000, &token, &0, &None);
+
+    let max_fee = stake * MAX_PRIORITY_FEE_BPS / BPS_DENOMINATOR;
+
+    // Above the cap must be rejected
+    let result = client.try_request_partial_withdrawal(&voucher, &borrower, &500_000, &(max_fee + 1));
+    assert!(result.is_err(), "Should reject partial withdrawal fee above cap");
+
+    // At the cap should succeed
+    let result = client.try_request_partial_withdrawal(&voucher, &borrower, &500_000, &max_fee);
+    assert!(result.is_ok(), "Should accept partial withdrawal fee at cap");
+}

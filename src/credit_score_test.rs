@@ -970,3 +970,39 @@ fn test_voucher_count_zero_when_no_vouches_recorded() {
         assert_eq!(credit_score.voucher_count, 0);
     });
 }
+
+// ── Issue #2236: specific error variants for missing records ─────────────────
+
+#[test]
+fn test_get_credit_score_missing_returns_credit_score_not_found() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(crate::QuorumCreditContract, ());
+    let borrower = Address::generate(&env);
+
+    env.as_contract(&contract_id, || {
+        let result = crate::credit_score::get_credit_score(&env, &borrower);
+        assert_eq!(
+            result,
+            Err(crate::errors::ContractError::CreditScoreNotFound),
+            "Looking up a borrower with no stored score must return CreditScoreNotFound"
+        );
+    });
+}
+
+#[test]
+fn test_set_credit_tier_invalid_tier_returns_invalid_credit_tier() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(crate::QuorumCreditContract, ());
+    let borrower = Address::generate(&env);
+
+    env.as_contract(&contract_id, || {
+        let result = crate::credit_score::set_credit_tier(&env, &borrower, 99u32);
+        assert_eq!(
+            result,
+            Err(crate::errors::ContractError::InvalidCreditTier),
+            "Setting an unsupported credit tier must return InvalidCreditTier"
+        );
+    });
+}

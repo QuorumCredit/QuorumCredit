@@ -553,3 +553,80 @@ pub fn get_staker_position(
     harvest(&pool, &mut position);
     Ok(position)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Ledger;
+
+    /// Issue #2240: The kept unstake path is the delayed queue.  A staker who
+    /// queues an unstake must be blocked until `STAKING_UNSTAKE_DELAY_SECS`
+    /// have elapsed, then receive their principal back.
+    #[test]
+    fn queued_unstake_respects_delay_and_releases_principal() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let staker = Address::generate(&env);
+        let admin = Address::generate(&env);
+
+        // Seed a pool directly so the test does not depend on token setup.
+        let pool_id = 1u64;
+        let pool = StakingPool {
+            pool_id,
+            token: Address::generate(&env),
+            total_staked: 1_000,
+            yield_per_token_scaled: 0,
+            current_apy_bps: DEFAULT_STAKING_POOL_APY_BPS,
+            total_yield_distributed: 0,
+            last_yield_timestamp: env.ledger().timestamp(),
+            status: StakingPoolStatus::Active,
+            created_at: env.ledger().timestamp(),
+        };
+        save_pool(&env, &pool);
+
+        let position = StakerPosition {
+            staker: staker.clone(),
+            amount: 1_000,
+            yield_snapshot_scaled: 0,
+            pending_rewards: 0,
+            last_action_timestamp: env.ledger().timestamp(),
+            pending_unstake: false,
+            queued_unstake_amount: 0,
+        };
+        save_position(&env, pool_id, &position);
+
+        // Queue a partial unstake of 400.
+        let available_at = queue_unstake(env.clone(), pool_id, staker.clone(), 400)
+            .expect("queue_unstake should succeed");
+        assert_eq!(
+            available_at,
+            env.ledger().timestamp() + STAKING_UNSTAKE_DELAY_SECS
+        );
+
+        // Processing before the delay elapses must fail.
+        let early = process_unstake(env.clone(), pool_id, staker.clone());
+        assert_eq!(early, Err(ContractError::TimelockNotReady));
+
+        // Advance past the delay and process.
+        env.ledger()
+            .set_timestamp(env.ledger().timestamp() + STAKING_UNSTAKE_DELAY_SECS);
+        let returned = process_unstake(env.clone(), pool_id, staker.clone())
+            .expect("process_unstake should succeed after delay");
+        assert_eq!(returned, 400);
+
+        let after = load_position(&env, pool_id, &staker);
+        assert_eq!(after.amount, 600);
+        assert!(!after.pending_unstake);
+        assert_eq!(after.queued_unstake_amount, 0);
+
+        // A second process without a new queue must fail.
+        assert_eq!(
+            process_unstake(env.clone(), pool_id, staker.clone()),
+            Err(ContractError::WithdrawalNotQueued)
+        );
+
+        // Silence unused-variable warning for the admin placeholder.
+        let _ = admin;
+    }
+}

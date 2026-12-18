@@ -170,16 +170,25 @@ pub fn detect_and_failover(env: &Env, slice_id: String) -> Result<bool, Contract
         return Ok(false);
     }
 
+    let current_timestamp = env.ledger().timestamp();
+
+    // Reset the consecutive failure counter if the previous failure fell outside
+    // the configured detection window.
+    if state.last_failure_timestamp > 0
+        && current_timestamp.saturating_sub(state.last_failure_timestamp) > config.detection_window_secs
+    {
+        state.consecutive_failures = 0;
+    }
+
     // Increment consecutive failures
     state.consecutive_failures += 1;
-    state.last_failure_timestamp = env.ledger().timestamp();
+    state.last_failure_timestamp = current_timestamp;
     state.health_state = SliceHealthState::Degraded;
 
     // Check if threshold is reached
     if state.consecutive_failures >= config.failure_threshold {
         // Check if we've exceeded max failovers for today
         let day_seconds = 24 * 60 * 60;
-        let current_timestamp = env.ledger().timestamp();
         let today_start = (current_timestamp / day_seconds) * day_seconds;
 
         // Reset failovers_today if a new day has started
@@ -240,6 +249,20 @@ pub fn trigger_failover_condition(
         }
     };
 
+    // Enforce the configured failover policy for automatic triggers.
+    let config = match storage.get::<FailoverDataKey, FailoverConfig>(
+        &FailoverDataKey::FailoverConfig
+    ) {
+        Some(c) => c,
+        None => {
+            return Ok(false);
+        }
+    };
+
+    if !config.enabled {
+        return Ok(false);
+    }
+
     let reason = match trigger {
         FailoverTrigger::ConsecutiveFailures => "Consecutive failures detected",
         FailoverTrigger::HealthCheckTimeout => "Health check timeout",
@@ -249,9 +272,25 @@ pub fn trigger_failover_condition(
     };
 
     if !state.failover_active {
+        let current_timestamp = env.ledger().timestamp();
+        let day_seconds = 24 * 60 * 60;
+        let today_start = (current_timestamp / day_seconds) * day_seconds;
+
+        // Reset failovers_today if a new day has started
+        let failovers_today = if state.last_failure_timestamp < today_start {
+            0
+        } else {
+            state.failovers_today
+        };
+
+        if failovers_today >= config.max_failovers_per_day {
+            return Ok(false);
+        }
+
         state.failover_active = true;
         state.health_state = SliceHealthState::Failed;
-        state.failovers_today += 1;
+        state.failovers_today = failovers_today + 1;
+        state.last_failure_timestamp = current_timestamp;
 
         record_failover_event(
             env,
@@ -380,7 +419,7 @@ pub fn recover_from_failover(env: &Env, slice_id: String) -> Result<(), Contract
 
     if state.failover_active {
         state.failover_active = false;
-        state.health_state = SliceHealthState::Recovering;
+        state.health_state = SliceHealthState::Healthy;
         state.consecutive_failures = 0;
         state.last_success_timestamp = env.ledger().timestamp();
 
@@ -416,9 +455,121 @@ pub fn is_slice_in_failover(env: &Env, slice_id: String) -> Result<bool, Contrac
 #[cfg(test)]
 mod tests {
     use super::*;
+    use soroban_sdk::testutils::Ledger;
+
+    fn setup_config(env: &Env, threshold: u32, max_per_day: u32) {
+        let config = FailoverConfig {
+            enabled: true,
+            failure_threshold: threshold,
+            detection_window_secs: 60,
+            failover_delay_secs: 0,
+            max_failovers_per_day: max_per_day,
+        };
+        env.storage()
+            .persistent()
+            .set(&FailoverDataKey::FailoverConfig, &config);
+    }
 
     #[test]
-    fn test_failover_state() {
-        // Tests for failover state management would be added here
+    fn test_detect_and_failover_triggers_at_threshold() {
+        let env = Env::default();
+        setup_config(&env, 2, 5);
+        let slice = String::from_slice(&env, "slice-1");
+        let backup = String::from_slice(&env, "slice-2");
+
+        enable_automatic_failover(&env, slice.clone(), backup).unwrap();
+
+        assert!(!detect_and_failover(&env, slice.clone()).unwrap());
+        assert!(!is_slice_in_failover(&env, slice.clone()).unwrap());
+
+        assert!(detect_and_failover(&env, slice.clone()).unwrap());
+        assert!(is_slice_in_failover(&env, slice.clone()).unwrap());
+
+        let history = get_failover_history(&env, slice).unwrap();
+        assert_eq!(history.len(), 1);
+    }
+
+    #[test]
+    fn test_detect_and_failover_respects_detection_window() {
+        let env = Env::default();
+        setup_config(&env, 2, 5);
+        let slice = String::from_slice(&env, "slice-1");
+        let backup = String::from_slice(&env, "slice-2");
+
+        enable_automatic_failover(&env, slice.clone(), backup).unwrap();
+
+        env.ledger().with_mut(|l| l.timestamp = 100);
+        assert!(!detect_and_failover(&env, slice.clone()).unwrap());
+
+        // Move beyond the detection window so the counter resets.
+        env.ledger().with_mut(|l| l.timestamp = 1000);
+        assert!(!detect_and_failover(&env, slice.clone()).unwrap());
+        assert!(!is_slice_in_failover(&env, slice).unwrap());
+    }
+
+    #[test]
+    fn test_detect_and_failover_respects_max_per_day() {
+        let env = Env::default();
+        setup_config(&env, 1, 1);
+        let slice = String::from_slice(&env, "slice-1");
+        let backup = String::from_slice(&env, "slice-2");
+
+        enable_automatic_failover(&env, slice.clone(), backup).unwrap();
+
+        assert!(detect_and_failover(&env, slice.clone()).unwrap());
+        recover_from_failover(&env, slice.clone()).unwrap();
+
+        // Second failover in the same day should be blocked.
+        assert!(!detect_and_failover(&env, slice.clone()).unwrap());
+        assert!(!is_slice_in_failover(&env, slice).unwrap());
+    }
+
+    #[test]
+    fn test_trigger_failover_condition_respects_config() {
+        let env = Env::default();
+        let slice = String::from_slice(&env, "slice-1");
+        let backup = String::from_slice(&env, "slice-2");
+
+        enable_automatic_failover(&env, slice.clone(), backup).unwrap();
+
+        // No config => no failover.
+        assert!(!trigger_failover_condition(
+            &env,
+            slice.clone(),
+            FailoverTrigger::ManualTrigger
+        )
+        .unwrap());
+
+        setup_config(&env, 1, 5);
+        assert!(trigger_failover_condition(
+            &env,
+            slice.clone(),
+            FailoverTrigger::ManualTrigger
+        )
+        .unwrap());
+        assert!(is_slice_in_failover(&env, slice).unwrap());
+    }
+
+    #[test]
+    fn test_recover_from_failover_transitions_to_healthy() {
+        let env = Env::default();
+        setup_config(&env, 1, 5);
+        let slice = String::from_slice(&env, "slice-1");
+        let backup = String::from_slice(&env, "slice-2");
+
+        enable_automatic_failover(&env, slice.clone(), backup).unwrap();
+        assert!(detect_and_failover(&env, slice.clone()).unwrap());
+        assert!(is_slice_in_failover(&env, slice.clone()).unwrap());
+
+        recover_from_failover(&env, slice.clone()).unwrap();
+        assert!(!is_slice_in_failover(&env, slice.clone()).unwrap());
+
+        let state: FailoverState = env
+            .storage()
+            .persistent()
+            .get(&FailoverDataKey::FailoverState(slice))
+            .unwrap();
+        assert_eq!(state.health_state, SliceHealthState::Healthy);
+        assert_eq!(state.consecutive_failures, 0);
     }
 }

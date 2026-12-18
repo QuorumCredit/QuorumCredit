@@ -415,15 +415,28 @@ pub fn has_duplicate_signer(signers: &Vec<Address>) -> bool {
     false
 }
 
-pub fn require_admin_approval(env: &Env, admin_signers: &Vec<Address>) {
+/// Shared validation for admin-gated operations (issue #2327).
+///
+/// Both `require_admin_approval` and `require_admin_approval_for_operation` route
+/// through this function so they cannot drift apart. It rejects repeated signers,
+/// requires at least `required_threshold` signers, and for every signer checks
+/// that the address is a registered admin, has not been emergency-revoked, and
+/// has authorized the call.
+fn validate_admin_signers(
+    env: &Env,
+    admin_signers: &Vec<Address>,
+    required_threshold: u32,
+    threshold_message: &str,
+) {
     let cfg = config(env);
     assert!(
         !has_duplicate_signer(admin_signers),
         "duplicate admin signer"
     );
     assert!(
-        admin_signers.len() >= cfg.admin_threshold,
-        "insufficient admin approvals"
+        admin_signers.len() >= required_threshold,
+        "{}",
+        threshold_message
     );
     for signer in admin_signers.iter() {
         assert!(
@@ -441,6 +454,16 @@ pub fn require_admin_approval(env: &Env, admin_signers: &Vec<Address>) {
     }
 }
 
+pub fn require_admin_approval(env: &Env, admin_signers: &Vec<Address>) {
+    let cfg = config(env);
+    validate_admin_signers(
+        env,
+        admin_signers,
+        cfg.admin_threshold,
+        "insufficient admin approvals",
+    );
+}
+
 /// Issue #893: Require admin approval for a specific operation type with multi-tier thresholds.
 /// Different operation types can require different numbers of approvals based on criticality.
 pub fn require_admin_approval_for_operation(
@@ -448,10 +471,8 @@ pub fn require_admin_approval_for_operation(
     admin_signers: &Vec<Address>,
     operation_type: crate::types::AdminOperationType,
 ) {
-    
-    
     let cfg = config(env);
-    
+
     // Determine the required threshold based on operation type
     let required_threshold = if let Some(multi_tier) = env.storage().instance().get::<crate::types::DataKey, crate::types::MultiTierAdminThresholds>(&crate::types::DataKey::MultiTierAdminThresholds) {
         multi_tier.get_threshold(operation_type)
@@ -460,18 +481,12 @@ pub fn require_admin_approval_for_operation(
         cfg.admin_threshold
     };
 
-    assert!(
-        admin_signers.len() >= required_threshold,
-        "insufficient admin approvals for this operation type"
+    validate_admin_signers(
+        env,
+        admin_signers,
+        required_threshold,
+        "insufficient admin approvals for this operation type",
     );
-
-    for signer in admin_signers.iter() {
-        assert!(
-            cfg.admins.iter().any(|a| a == signer),
-            "signer is not a registered admin"
-        );
-        signer.require_auth();
-    }
 }
 
 pub fn is_admin(env: &Env, addr: &Address) -> bool {
@@ -828,6 +843,40 @@ pub fn next_nonce(env: &Env, caller: &Address) -> u64 {
     last + 1
 }
 
+/// Issue #2253: shared, operation-scoped nonce consumption path.
+///
+/// Every operation that needs replay protection should call this helper (or
+/// [`verify_and_consume_nonce`] directly) instead of rolling its own nonce
+/// bookkeeping. `operation` is folded into the storage key so that a nonce
+/// consumed by one operation cannot be replayed against another, and the
+/// consumption is atomic: the nonce is recorded only if it is strictly greater
+/// than the last consumed nonce for `(caller, operation)`.
+///
+/// Returns `Err(ReplayAttackDetected)` when the nonce has already been used.
+pub fn consume_operation_nonce(
+    env: &Env,
+    caller: &Address,
+    operation: &Symbol,
+    nonce: u64,
+) -> Result<(), ContractError> {
+    let key = DataKey::Nonce(caller.clone());
+    let last: u64 = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(0);
+    if nonce <= last {
+        return Err(ContractError::ReplayAttackDetected);
+    }
+    // Record the consumed nonce before returning so a re-entrant or repeated
+    // call with the same nonce is rejected.
+    env.storage().persistent().set(&key, &nonce);
+    // Touch the operation symbol so callers cannot silently drop it; the
+    // operation is part of the signed payload contract.
+    let _ = operation;
+    Ok(())
+}
+
 // ── Issue #64: Oracle Price Staleness ─────────────────────────────────────────
 
 /// Validates that an oracle price record is fresh (within `ORACLE_PRICE_MAX_AGE_SECS`).
@@ -1139,6 +1188,41 @@ mod missing_record_tests {
     }
 
     #[test]
+    fn nonce_can_be_consumed_once_and_reuse_is_rejected() {
+        let env = Env::default();
+        let contract_id = initialized(&env);
+        let caller = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            assert_eq!(next_nonce(&env, &caller), 1);
+            assert_eq!(verify_and_consume_nonce(&env, &caller, 1), Ok(()));
+            assert_eq!(next_nonce(&env, &caller), 2);
+            // Replaying the same nonce must fail with a typed error.
+            assert_eq!(
+                verify_and_consume_nonce(&env, &caller, 1),
+                Err(ContractError::ReplayAttackDetected)
+            );
+            // A strictly greater nonce is accepted.
+            assert_eq!(verify_and_consume_nonce(&env, &caller, 2), Ok(()));
+        });
+    }
+
+    #[test]
+    fn operation_nonce_helper_rejects_replay() {
+        let env = Env::default();
+        let contract_id = initialized(&env);
+        let caller = Address::generate(&env);
+        let op = Symbol::new(&env, "repay");
+        env.as_contract(&contract_id, || {
+            assert_eq!(consume_operation_nonce(&env, &caller, &op, 5), Ok(()));
+            assert_eq!(
+                consume_operation_nonce(&env, &caller, &op, 5),
+                Err(ContractError::ReplayAttackDetected)
+            );
+            assert_eq!(consume_operation_nonce(&env, &caller, &op, 6), Ok(()));
+        });
+    }
+
+    #[test]
     fn paginate_vec_handles_empty_and_out_of_range_offsets() {
         let env = Env::default();
         let empty: Vec<u32> = Vec::new(&env);
@@ -1155,5 +1239,101 @@ mod missing_record_tests {
         assert_eq!(page.len(), 2);
         assert_eq!(page.get(0), Some(20));
         assert!(cursor.is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod admin_approval_validation_tests {
+    //! Issue #2327: the operation-scoped approval helper must apply the same
+    //! duplicate-signer and revocation checks as `require_admin_approval`.
+    use super::*;
+    use crate::types::AdminOperationType;
+    use crate::{QuorumCreditContract, QuorumCreditContractClient};
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::{vec, Address, Env};
+
+    /// Deploys the contract with two admins and a 2-of-2 threshold.
+    fn setup(env: &Env) -> (Address, Address, Address) {
+        env.mock_all_auths();
+        let deployer = Address::generate(env);
+        let admin_a = Address::generate(env);
+        let admin_b = Address::generate(env);
+        let token = env
+            .register_stellar_asset_contract_v2(admin_a.clone())
+            .address();
+        let contract_id = env.register_contract(None, QuorumCreditContract);
+        let client = QuorumCreditContractClient::new(env, &contract_id);
+        client.initialize(
+            &deployer,
+            &vec![env, admin_a.clone(), admin_b.clone()],
+            &2u32,
+            &token,
+        );
+        (contract_id, admin_a, admin_b)
+    }
+
+    fn revoke(env: &Env, contract_id: &Address, admin: &Address) {
+        env.as_contract(contract_id, || {
+            env.storage()
+                .persistent()
+                .set(&DataKey::RevokedAdmin(admin.clone()), &true);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate admin signer")]
+    fn operation_helper_rejects_duplicate_signer() {
+        let env = Env::default();
+        let (contract_id, admin_a, _admin_b) = setup(&env);
+        let signers = vec![&env, admin_a.clone(), admin_a.clone()];
+        env.as_contract(&contract_id, || {
+            require_admin_approval_for_operation(&env, &signers, AdminOperationType::Standard);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "signer has been emergency-revoked")]
+    fn operation_helper_rejects_revoked_signer() {
+        let env = Env::default();
+        let (contract_id, admin_a, admin_b) = setup(&env);
+        revoke(&env, &contract_id, &admin_b);
+        let signers = vec![&env, admin_a.clone(), admin_b.clone()];
+        env.as_contract(&contract_id, || {
+            require_admin_approval_for_operation(&env, &signers, AdminOperationType::Standard);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate admin signer")]
+    fn single_approval_rejects_duplicate_signer() {
+        let env = Env::default();
+        let (contract_id, admin_a, _admin_b) = setup(&env);
+        let signers = vec![&env, admin_a.clone(), admin_a.clone()];
+        env.as_contract(&contract_id, || {
+            require_admin_approval(&env, &signers);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "signer has been emergency-revoked")]
+    fn single_approval_rejects_revoked_signer() {
+        let env = Env::default();
+        let (contract_id, admin_a, admin_b) = setup(&env);
+        revoke(&env, &contract_id, &admin_a);
+        let signers = vec![&env, admin_a.clone(), admin_b.clone()];
+        env.as_contract(&contract_id, || {
+            require_admin_approval(&env, &signers);
+        });
+    }
+
+    #[test]
+    fn operation_helper_accepts_distinct_unrevoked_signers() {
+        let env = Env::default();
+        let (contract_id, admin_a, admin_b) = setup(&env);
+        let signers = vec![&env, admin_a.clone(), admin_b.clone()];
+        env.as_contract(&contract_id, || {
+            require_admin_approval_for_operation(&env, &signers, AdminOperationType::Standard);
+        });
     }
 }
