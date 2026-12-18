@@ -78,7 +78,7 @@ services:
 
   # Centralized Logging - Elasticsearch
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.0.0
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.26
     container_name: elasticsearch
     environment:
       - discovery.type=single-node
@@ -105,10 +105,10 @@ services:
 
   # Log Processing
   logstash:
-    image: docker.elastic.co/logstash/logstash:8.0.0
+    image: docker.elastic.co/logstash/logstash:8.19.26
     container_name: logstash
     volumes:
-      - ./observability/logstash/pipeline:/usr/share/logstash/pipeline
+      - ./observability/logstash/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
       - ./observability/logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml
     ports:
       - "${OBS_BIND_ADDRESS:-127.0.0.1}:5000:5000/tcp"
@@ -131,16 +131,17 @@ services:
 
   # Log Visualization
   kibana:
-    image: docker.elastic.co/kibana/kibana:8.0.0
+    image: docker.elastic.co/kibana/kibana:8.19.26
     container_name: kibana
     ports:
       - "${OBS_BIND_ADDRESS:-127.0.0.1}:5601:5601"
     environment:
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
-      # Kibana authenticates to Elasticsearch with the same credentials as the
-      # superuser. Create a dedicated kibana_system user for production use.
-      - ELASTICSEARCH_USERNAME=elastic
-      - ELASTICSEARCH_PASSWORD=${ELASTIC_PASSWORD:?Set ELASTIC_PASSWORD in .env}
+      # Kibana 8.x refuses the `elastic` superuser. It connects as the built-in
+      # kibana_system user, whose password is set once after first start (see
+      # docs/observability-guide.md, "Kibana system user").
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${KIBANA_SYSTEM_PASSWORD:?Set KIBANA_SYSTEM_PASSWORD in .env (see docs/observability-guide.md)}
     networks:
       - observability
     depends_on:
