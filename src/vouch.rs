@@ -258,6 +258,12 @@ fn validate_vouch_policy<'a>(
         // Apply dynamic min stake: reduce based on borrower's credit tier.
         let effective_min_stake =
             crate::credit_score::apply_tier_rewards_to_min_stake(env, borrower, cfg.min_stake);
+        // Issue #2251: loyal vouchers get a discounted minimum stake.
+        let effective_min_stake = crate::loyalty::apply_loyalty_min_stake_discount(
+            env,
+            voucher,
+            effective_min_stake,
+        );
         if stake < effective_min_stake {
             return Err(ContractError::MinStakeNotMet);
         }
@@ -873,8 +879,11 @@ pub fn partial_withdraw(
 
     let vouch_rec = vouches.get(idx).ok_or(ContractError::VoucherNotFound)?;
 
+    // Issue #2249: partial withdrawal follows the same queue and cooldown
+    // rules as a full withdrawal. Without an active loan the request is
+    // queued (and subject to the vouch cooldown) rather than paid out
+    // immediately.
     if !has_active_loan(&env, &borrower) {
-        // No active loan — queue as a full withdrawal request
         return queue_withdrawal_internal(&env, voucher, borrower, vouch_rec.token, true, 0);
     }
 
@@ -898,6 +907,14 @@ pub fn partial_withdraw(
     env.storage()
         .persistent()
         .set(&DataKey::Vouches(borrower.clone()), &vouches);
+
+    // Invalidate caches after the stake change
+    invalidate_weighted_stake_cache(&env, &borrower, &vouch_rec.token);
+    crate::cache::invalidate_yield_cache(&env, &borrower, &voucher);
+
+    // Issue #1285: extend TTL on the partial withdrawal write path.
+    bump_persistent(&env, &DataKey::Vouches(borrower.clone()));
+    bump_instance(&env);
 
     // Pay net amount to voucher
     token_client.transfer(&contract, &voucher, &net_payout);
@@ -1440,6 +1457,24 @@ fn queue_withdrawal_internal(
     partial: bool,
     priority_fee: i128,
 ) -> Result<(), ContractError> {
+    // Issue #2249: queued withdrawals (full or partial) honour the same
+    // vouch cooldown as a fresh vouch, unless an approved bypass exists.
+    let cfg = VouchConfig::load(env);
+    if cfg.vouch_cooldown_secs > 0 {
+        let last: u64 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::LastVouchTimestamp(voucher.clone()))
+            .unwrap_or(0);
+        let now = env.ledger().timestamp();
+        if last > 0 && now < last + cfg.vouch_cooldown_secs {
+            if !crate::cooldown_bypass::has_cooldown_bypass(env, &voucher, &borrower) {
+                return Err(ContractError::VouchCooldownActive);
+            }
+            crate::cooldown_bypass::consume_cooldown_bypass(env, &voucher, &borrower);
+        }
+    }
+
     let mut queue: Vec<QueuedWithdrawal> = env
         .storage()
         .persistent()
