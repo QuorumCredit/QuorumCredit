@@ -56,11 +56,24 @@ This guide describes the comprehensive observability stack for QuorumCredit, pro
 
 ### Docker Compose
 
+Before starting, create a `.env` file from the template and set the Elasticsearch password:
+
+```bash
+cp .env.example .env
+# edit .env and set ELASTIC_PASSWORD
+```
+
 Start the full observability stack:
 
 ```bash
 docker-compose -f docker-compose.observability.yml up -d
 ```
+
+Security defaults for this stack:
+
+- Elasticsearch runs with `xpack.security.enabled=true`. Compose refuses to start if `ELASTIC_PASSWORD` is unset.
+- Published ports bind to `127.0.0.1` by default. Set `OBS_BIND_ADDRESS` in `.env` only if you need remote access and have restricted the network.
+- Kibana and Logstash authenticate with the `elastic` user. Create a dedicated `kibana_system` user and a Logstash role for production.
 
 Verify all services are healthy:
 
@@ -75,7 +88,8 @@ docker-compose -f docker-compose.observability.yml ps
 | Prometheus | http://localhost:9090 | None |
 | Grafana | http://localhost:3000 | admin/admin |
 | Jaeger | http://localhost:16686 | None |
-| Kibana | http://localhost:5601 | None |
+| Kibana | http://localhost:5601 | `elastic` / `$ELASTIC_PASSWORD` |
+| Elasticsearch | http://localhost:9200 | `elastic` / `$ELASTIC_PASSWORD` |
 | AlertManager | http://localhost:9093 | None |
 
 ## Metrics Collection
