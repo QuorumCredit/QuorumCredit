@@ -26,3 +26,14 @@ jobs:
 
       - name: Verify all referenced script/tool paths exist
         run: python3 scripts/check_referenced_paths.py
+
+      - name: Reject duplicate pub mod declarations in src/lib.rs
+        run: bash scripts/check_duplicate_pub_mods.sh
+
+      - name: Self-test duplicate pub mod guard (must detect duplicate fixture)
+        run: |
+          if bash scripts/check_duplicate_pub_mods.sh scripts/fixtures/pub_mods/lib_duplicate.rs; then
+            echo "::error::check_duplicate_pub_mods.sh did not flag the duplicate fixture"
+            exit 1
+          fi
+          bash scripts/check_duplicate_pub_mods.sh scripts/fixtures/pub_mods/lib_clean.rs
