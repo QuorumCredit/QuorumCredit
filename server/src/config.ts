@@ -204,7 +204,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     bridgePollIntervalMs: envInt("BRIDGE_POLL_INTERVAL_MS", 250),
     shutdownTimeoutMs: envInt("SHUTDOWN_TIMEOUT_MS", 10_000),
     leaderLockTtlMs: envInt("LEADER_LOCK_TTL_MS", 5000),
-    instanceId: env.INSTANCE_ID ?? `inst-${process.pid}-${Math.random().toString(36).slice(2, 8)}`,
+    instanceId: env.INSTANCE_ID ?? getInstanceId(),
     serviceVersion: env.SERVICE_VERSION ?? "dev",
     allowPrivateWebhookHosts,
     costAllocation: {

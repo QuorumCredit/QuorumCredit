@@ -274,9 +274,31 @@ export function handleHttpRequest(
     return;
   }
 
+  // Insurance marketplace (Issue #2300): quotes and the claim lifecycle, all bearer-authenticated.
+  if (url.pathname.startsWith("/insurance/")) {
+    void handleInsuranceRequest(req, res, url, {
+      authSecret: ctx.authSecret,
+      revocationStore: ctx.revocationStore,
+    });
+    return;
+  }
+
   // Search endpoints (Issue #1588)
   if (url.pathname.startsWith("/api/search") && ctx.searchService) {
     handleSearchRequest(req, res, { searchService: ctx.searchService });
+    return;
+  }
+
+  // Issue #2301: GET /loans/{id}/forecast and POST /loans/{id}/forecast/accuracy.
+  const forecastMatch = url.pathname.match(/^\/loans\/([^/]+)\/forecast$/);
+  if (forecastMatch) {
+    handleLoanForecastRequest(req, res, decodeURIComponent(forecastMatch[1] as string), url);
+    return;
+  }
+
+  const forecastAccuracyMatch = url.pathname.match(/^\/loans\/([^/]+)\/forecast\/accuracy$/);
+  if (forecastAccuracyMatch) {
+    handleRecordForecastAccuracy(req, res, decodeURIComponent(forecastAccuracyMatch[1] as string));
     return;
   }
 
@@ -877,7 +899,9 @@ export function handleHttpRequest(
         body.apiKey,
         ctx.tokenTtlSeconds,
         body.borrower,
-        keyStore.getTier(body.apiKey)
+        keyStore.getTier(body.apiKey),
+        // Issue #2300: carry the provisioned role so role-gated routes (claim decisions) can authorize it.
+        keyStore.getRole?.(body.apiKey)
       );
 
       // Issue #1593: Register token with expiration monitor
