@@ -152,7 +152,7 @@ function that calls an external reputation oracle during repayment.  Instead,
 That design was chosen because:
 
 1. The production `ReputationNftContract` is already implemented in
-   [src/reputation.rs](src/reputation.rs) and can be deployed independently.
+   [src/reputation.rs](../src/reputation.rs) and can be deployed independently.
 2. Compound interest provides a deterministic, on-chain penalty for slow
    repayment without adding extra cross-contract calls to the repayment path.
 3. Any future reputation-adjusted yield mechanism would be a governance-driven

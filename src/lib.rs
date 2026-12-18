@@ -20,6 +20,7 @@ pub mod audit_trail_compression;
 pub mod credential_batch;
 pub mod credential_rate_limit;
 pub mod credential_tamper_detection;
+pub mod quorum_slice_failover;
 pub mod credit_score;
 pub mod detection;
 pub mod cross_chain;
@@ -137,6 +138,8 @@ mod community_treasury_overflow_test;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod flash_loan;
+#[cfg(test)]
 mod fuzz_stake_testing;
 #[cfg(test)]
 mod circuit_breaker_insurance_integration_test;
@@ -144,6 +147,8 @@ mod circuit_breaker_insurance_integration_test;
 mod rbac_enforcement_test;
 #[cfg(test)]
 mod admin_empty_signer_test;
+#[cfg(test)]
+mod admin_compensation_test;
 #[cfg(test)]
 mod cooldown_bypass_expiry_test;
 #[cfg(test)]
@@ -194,6 +199,12 @@ mod loan_cart_test;
 mod repay_validation_test;
 mod sbt_stake_not_unlocked_test;
 mod sbt_marketplace_ownership_test;
+#[cfg(test)]
+mod sbt_privacy_modes_abi_test;
+#[cfg(test)]
+mod metadata_encryption_abi_test;
+#[cfg(test)]
+mod sbt_group_abi_test;
 mod weighted_stake_overflow_test;
 mod diversification_empty_history_test;
 mod loan_accrued_interest_overflow_test;
@@ -291,6 +302,11 @@ mod credential_rate_limit_test;
 
 #[cfg(test)]
 mod issue_2140_2141_2142_2143_test;
+#[cfg(test)]
+mod rate_limit_and_batch_test;
+
+#[cfg(test)]
+mod issue_2253_2256_abi_test;
 
 pub use errors::ContractError;
 pub use types::*;
@@ -625,6 +641,11 @@ impl QuorumCreditContract {
         zk_snarks::reveal_commitment_bytes(&env, &commitment, amount, &blinding)?;
 
         env.storage().persistent().set(&revealed_key, &true);
+
+        env.events().publish(
+            (symbol_short!("reveal"), symbol_short!("vouch")),
+            (voucher.clone(), borrower.clone(), true),
+        );
         Ok(())
     }
 
@@ -797,6 +818,11 @@ impl QuorumCreditContract {
         zk_snarks::reveal_commitment_bytes(&env, &commitment, amount, &blinding)?;
 
         env.storage().persistent().set(&revealed_key, &true);
+
+        env.events().publish(
+            (symbol_short!("reveal"), symbol_short!("loan")),
+            (borrower.clone(), true),
+        );
         Ok(())
     }
 
@@ -1221,6 +1247,12 @@ impl QuorumCreditContract {
 
     pub fn vouch_exists(env: Env, voucher: Address, borrower: Address) -> bool {
         vouch::vouch_exists(env, voucher, borrower)
+    }
+
+    /// Estimate the cost of a sybil attack against `borrower`, using the cached
+    /// value when it is still fresh.
+    pub fn estimate_sybil_attack_cost(env: Env, borrower: Address) -> i128 {
+        vouch::estimate_sybil_attack_cost(env, borrower)
     }
 
     pub fn get_reputation(env: Env, borrower: Address) -> u32 {
@@ -3079,9 +3111,7 @@ impl QuorumCreditContract {
         bridge::set_token_liquidity_tier(env, admin_signers, token_addr, tier)
     }
 
-    pub fn make_periodic_payment(env: Env, borrower: Address, loan_id: u64, payment: i128) -> Result<(), ContractError> {
-        crate::make_periodic_payment(env, borrower, loan_id, payment)
-    }
+
 
     // ── Issue #883: Loan Term Extension ─────────────────────────────────────
 
@@ -3461,6 +3491,148 @@ impl QuorumCreditContract {
         permission: u32,
     ) -> Result<(), ContractError> {
         field_permissions::set_default_field_permission(&env, &credential_id, permission)
+    }
+
+    // ── Issue #2257: SBT privacy modes exposed through the contract ABI ──────
+
+    /// Set the privacy mode (`Public`, `FriendsOnly`, `Private`) for an SBT.
+    /// The first call for an `sbt_id` establishes `holder`; later calls must come
+    /// from that holder.
+    pub fn set_sbt_privacy_mode(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        mode: sbt_privacy_modes::PrivacyMode,
+    ) -> Result<(), ContractError> {
+        sbt_privacy_modes::set_sbt_privacy_mode(&env, holder, sbt_id, mode)
+    }
+
+    /// Add `friend` to the SBT's allow-list used by `FriendsOnly` mode. Holder only.
+    pub fn add_sbt_friend(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        friend: Address,
+    ) -> Result<(), ContractError> {
+        sbt_privacy_modes::add_sbt_friend(&env, holder, sbt_id, friend)
+    }
+
+    /// Remove `friend` from the SBT's allow-list. Holder only.
+    pub fn remove_sbt_friend(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        friend: Address,
+    ) -> Result<(), ContractError> {
+        sbt_privacy_modes::remove_sbt_friend(&env, holder, sbt_id, friend)
+    }
+
+    /// Whether `viewer` may see the SBT's details under its current privacy mode.
+    /// `viewer` must authorize the call, so the friends list cannot be probed
+    /// for an address that does not sign.
+    pub fn check_sbt_access(env: Env, sbt_id: u64, viewer: Address) -> bool {
+        viewer.require_auth();
+        sbt_privacy_modes::check_sbt_access(&env, sbt_id, viewer)
+    }
+
+    /// Read the full privacy record for an SBT. Returns `UnauthorizedCaller` when
+    /// `viewer` is not allowed to see it under the current mode.
+    pub fn get_sbt_privacy_record(
+        env: Env,
+        sbt_id: u64,
+        viewer: Address,
+    ) -> Result<sbt_privacy_modes::SbtPrivacyRecord, ContractError> {
+        viewer.require_auth();
+        if !sbt_privacy_modes::check_sbt_access(&env, sbt_id, viewer) {
+            return Err(ContractError::UnauthorizedCaller);
+        }
+        sbt_privacy_modes::get_sbt_privacy_record(&env, sbt_id)
+    }
+
+    /// Read the bounded mode-change history for an SBT, under the same access
+    /// rule as `get_sbt_privacy_record`.
+    pub fn get_sbt_privacy_history(
+        env: Env,
+        sbt_id: u64,
+        viewer: Address,
+    ) -> Result<Vec<sbt_privacy_modes::SbtPrivacyHistoryEntry>, ContractError> {
+        viewer.require_auth();
+        if !sbt_privacy_modes::check_sbt_access(&env, sbt_id, viewer) {
+            return Err(ContractError::UnauthorizedCaller);
+        }
+        sbt_privacy_modes::get_sbt_privacy_history(&env, sbt_id)
+    }
+
+    // ── Issue #2258: metadata encryption key rotation exposed through the ABI ──
+
+    /// Rotate the metadata encryption key for a credential, moving the stored
+    /// ciphertext from `old_key` to `new_key` and bumping the key version.
+    /// Requires admin approval. Returns the new key version.
+    pub fn rotate_encryption_key(
+        env: Env,
+        admin_signers: Vec<Address>,
+        credential_id: Address,
+        old_key: Bytes,
+        new_key: Bytes,
+    ) -> Result<u32, ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        metadata_encryption::rotate_encryption_key(env, credential_id, old_key, new_key)
+    }
+
+    /// Current metadata key version for a credential (1 if never rotated).
+    pub fn get_current_key_version(env: Env, credential_id: Address) -> u32 {
+        metadata_encryption::get_current_key_version(env, credential_id)
+    }
+
+    /// Activation record for a metadata key version.
+    pub fn get_key_version_info(
+        env: Env,
+        version: u32,
+    ) -> Result<metadata_encryption::EncryptionKeyVersion, ContractError> {
+        metadata_encryption::get_key_version_info(env, version)
+    }
+
+    // ── Issue #2260: group SBTs exposed through the contract ABI ──────────────
+
+    /// Create a group-owned SBT. `caller` must authorize and must be one of `owners`.
+    /// Returns the new group id.
+    pub fn create_group_sbt(
+        env: Env,
+        caller: Address,
+        owners: Vec<Address>,
+        metadata: Bytes,
+    ) -> Result<u64, ContractError> {
+        sbt_group::create_group_sbt(&env, caller, owners, metadata)
+    }
+
+    /// Open a proposal to add or remove `target` from a group. Only current owners
+    /// may propose. The proposer's approval is counted automatically. Returns the
+    /// proposal id.
+    pub fn propose_group_membership_change(
+        env: Env,
+        proposer: Address,
+        group_id: u64,
+        target: Address,
+        action: sbt_group::MembershipAction,
+    ) -> Result<u64, ContractError> {
+        sbt_group::propose_group_membership_change(&env, proposer, group_id, target, action)
+    }
+
+    /// Cast an owner's vote on a membership proposal. The change executes once
+    /// approvals reach a strict majority of current owners.
+    pub fn vote_group_membership(
+        env: Env,
+        voter: Address,
+        group_id: u64,
+        proposal_id: u64,
+        approve: bool,
+    ) -> Result<(), ContractError> {
+        sbt_group::vote_group_membership(&env, voter, group_id, proposal_id, approve)
+    }
+
+    /// Read a group SBT record.
+    pub fn get_group_sbt(env: Env, group_id: u64) -> Result<sbt_group::GroupSbt, ContractError> {
+        sbt_group::get_group_sbt(&env, group_id)
     }
 }
 
@@ -4191,6 +4363,43 @@ mod lib_tests {
         let admin_signers = single_admin_signers(&env, &admin);
         client.set_max_vouchers_per_loan(&admin_signers, &5);
         assert_eq!(client.get_max_vouchers_per_loan(), 5);
+    }
+
+    /// Issue #2228: `DataKey::MaxVouchersPerBorrower` is the single source of
+    /// truth; `Config.max_vouchers` must be derived from it so the getter and
+    /// enforcement always agree after every writer.
+    #[test]
+    fn test_max_vouchers_getter_and_enforcement_agree() {
+        let env = Env::default();
+        let (contract_id, token_addr, admin, borrower, _) = setup(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let token_admin = StellarAssetClient::new(&env, &token_addr);
+        let admin_signers = single_admin_signers(&env, &admin);
+
+        // Writer 1: the dedicated setter.
+        client.set_max_vouchers_per_loan(&admin_signers, &1);
+        assert_eq!(client.get_max_vouchers_per_loan(), 1);
+
+        // Enforcement must use the same value: the second vouch is rejected.
+        let v1 = Address::generate(&env);
+        token_admin.mint(&v1, &1_000_000);
+        client.vouch(&v1, &borrower, &1_000_000, &token_addr, &None);
+
+        let v2 = Address::generate(&env);
+        token_admin.mint(&v2, &1_000_000);
+        assert!(client
+            .try_vouch(&v2, &borrower, &1_000_000, &token_addr, &None)
+            .is_err());
+
+        // The canonical key and the derived Config field must match.
+        let stored: u32 = env
+            .as_contract(&contract_id, || {
+                env.storage()
+                    .persistent()
+                    .get(&DataKey::MaxVouchersPerBorrower)
+                    .unwrap_or(DEFAULT_MAX_VOUCHERS)
+            });
+        assert_eq!(stored, client.get_max_vouchers_per_loan());
     }
 
     #[test]
@@ -5521,7 +5730,170 @@ impl QuorumCreditContract {
     ) -> Result<u32, ContractError> {
         audit_trail_compression::compress_audit_trail(&env, &credential_id, older_than_timestamp)
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Issue #2239: Contract versioning and rollback snapshots
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /// Issue #2239: Read the current on-chain contract version record.
+    pub fn get_contract_version(env: Env) -> Option<ContractVersion> {
+        env.storage().instance().get(&DataKey::ContractVersion)
+    }
+
+    /// Issue #2239: Read the full contract version history.
+    pub fn get_contract_version_history(env: Env) -> Vec<ContractVersion> {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistory)
+            .unwrap_or(Vec::new(&env))
+    }
+
+    /// Issue #2239: Number of recorded contract versions.
+    pub fn get_contract_version_history_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistoryCount)
+            .unwrap_or(0)
+    }
+
+    /// Issue #2239: Read the most recent admin-only rollback snapshot.
+    pub fn get_rollback_snapshot(env: Env) -> Option<RollbackSnapshot> {
+        env.storage().instance().get(&DataKey::RollbackSnapshot)
+    }
 }
+
+/// Issue #2228: Single source of truth for `max_vouchers_per_loan`.
+///
+/// `DataKey::MaxVouchersPerBorrower` is canonical; `Config.max_vouchers` is
+/// derived from it. Every writer (admin, governance, setter) must go through
+/// `set_max_vouchers_internal` so the getter and enforcement never diverge.
+pub fn set_max_vouchers_internal(env: &Env, value: u32) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::MaxVouchersPerBorrower, &value);
+
+    if let Some(mut cfg) = env.storage().instance().get::<DataKey, Config>(&DataKey::Config) {
+        cfg.max_vouchers = value;
+        env.storage().instance().set(&DataKey::Config, &cfg);
+    }
+}
+
+/// Issue #2228: Canonical read of `max_vouchers_per_loan`.
+pub fn get_max_vouchers_internal(env: &Env) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MaxVouchersPerBorrower)
+        .unwrap_or_else(|| {
+            env.storage()
+                .instance()
+                .get::<DataKey, Config>(&DataKey::Config)
+                .map(|c| c.max_vouchers)
+                .unwrap_or(DEFAULT_MAX_VOUCHERS)
+        })
+}
+
+// ── Issue #2261: SBT attribute evolution reachable through the contract ABI ───
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2261 — Current versioned value of an SBT attribute.
+    /// Returns `SbtAttributeNotFound` if the attribute was never written.
+    pub fn get_sbt_attribute(
+        env: Env,
+        sbt_id: u64,
+        attribute: Bytes,
+    ) -> Result<sbt_attribute_evolution::SbtAttributeRecord, ContractError> {
+        sbt_attribute_evolution::get_sbt_attribute(&env, sbt_id, attribute)
+    }
+
+    /// Issue #2261 — Bounded version history of an SBT attribute, oldest first.
+    /// Returns `SbtAttributeNotFound` if the attribute was never written.
+    pub fn get_sbt_attribute_history(
+        env: Env,
+        sbt_id: u64,
+        attribute: Bytes,
+    ) -> Result<Vec<sbt_attribute_evolution::SbtAttributeHistoryEntry>, ContractError> {
+        sbt_attribute_evolution::get_sbt_attribute_history(&env, sbt_id, attribute)
+    }
+}
+
+#[cfg(test)]
+mod sbt_attribute_abi_test;
+
+// ── Issue #2262: SBT reputation history reachable through the contract ABI ───
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2262 — Decay-adjusted reputation score for an SBT holder (floored at 0).
+    pub fn get_holder_reputation(env: Env, holder: Address) -> i64 {
+        sbt_reputation::get_holder_reputation(&env, holder)
+    }
+
+    /// Issue #2262 — Bounded reputation history for an SBT holder, oldest first.
+    pub fn get_reputation_history(
+        env: Env,
+        holder: Address,
+    ) -> Vec<sbt_reputation::ReputationHistoryEntry> {
+        sbt_reputation::get_reputation_history(&env, holder)
+    }
+}
+
+#[cfg(test)]
+mod sbt_reputation_abi_test;
+
+// ── Issue #2263: SBT lineage reachable through the contract ABI ──────────────
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2263 — Lineage record for an SBT, or `None` if none was registered.
+    pub fn get_sbt_lineage_node(env: Env, sbt_id: u64) -> Option<sbt_lineage::SbtLineageNode> {
+        sbt_lineage::get_sbt_lineage_node(&env, sbt_id)
+    }
+
+    /// Issue #2263 — Ancestor chain for an SBT, starting at `sbt_id` and ending at the root.
+    /// An SBT with no lineage record returns just `[sbt_id]`.
+    pub fn trace_sbt_lineage(env: Env, sbt_id: u64) -> Vec<u64> {
+        sbt_lineage::trace_sbt_lineage(&env, sbt_id)
+    }
+}
+
+#[cfg(test)]
+mod sbt_lineage_abi_test;
+
+// ── Issue #2264: SBT staking reachable through the contract ABI ──────────────
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Issue #2264 — Stake record for `(holder, sbt_id)`, or `None` if never staked.
+    pub fn get_sbt_stake(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+    ) -> Option<sbt_staking::SbtStakeRecord> {
+        sbt_staking::get_sbt_stake(&env, holder, sbt_id)
+    }
+
+    /// Issue #2264 — Lock `amount` against an SBT for `duration` seconds to earn a reward.
+    /// Requires the holder's authorization.
+    pub fn stake_sbt(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        amount: i128,
+        duration: u64,
+    ) -> Result<(), ContractError> {
+        sbt_staking::stake_sbt(&env, holder, sbt_id, amount, duration)
+    }
+
+    /// Issue #2264 — Unlock a matured SBT stake and pay out principal plus reward.
+    /// Requires the holder's authorization. Fails with `StakeNotUnlocked` before maturity.
+    pub fn claim_sbt_reward(env: Env, holder: Address, sbt_id: u64) -> Result<(), ContractError> {
+        sbt_staking::claim_sbt_reward(&env, holder, sbt_id)
+    }
+}
+
+#[cfg(test)]
+mod sbt_staking_abi_test;
 
 // Issue #2008: property-based and invariant test files were never compiled, so
 // `cargo test` and the invariants CI workflow silently skipped them.
@@ -5531,3 +5903,6 @@ mod property_based_test;
 mod property_based_invariants_test;
 #[cfg(test)]
 mod invariants_test;
+
+#[cfg(test)]
+mod issue_2237_2238_2239_test;

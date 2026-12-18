@@ -127,7 +127,8 @@ COMPAT_LIST="$FIXTURES_DIR/backward_compat_functions.json"
 if [[ -f "$COMPAT_LIST" ]]; then
   FN_COUNT=$(jq 'length' "$COMPAT_LIST" 2>/dev/null || echo 0)
   log "Verifying $FN_COUNT function signatures are still present in post-upgrade WASM export table"
-  for fn in $(jq -r '.[]' "$COMPAT_LIST" 2>/dev/null || true); do
+  COMPAT_FNS=$(jq -r '.[]' "$COMPAT_LIST") || { log "ERROR: cannot parse $COMPAT_LIST"; exit 1; }
+  for fn in $COMPAT_FNS; do
     if command -v wasm-objdump >/dev/null 2>&1; then
       if ! wasm-objdump -x "$POST_WASM" 2>/dev/null | grep -q "func\[.*\] <$fn>"; then
         echo "Backward-compat check failed: exported function '$fn' missing from post-upgrade WASM" >&2

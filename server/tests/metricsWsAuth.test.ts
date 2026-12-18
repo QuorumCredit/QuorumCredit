@@ -11,6 +11,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
 import { attachMetricsWsServer } from "../src/ws/metricsWsServer.js";
 import { issueToken } from "../src/auth/tokens.js";
+import { LocalRevocationStore } from "../src/auth/jtiRevocationStore.js";
 import { logger } from "../src/logging/logger.js";
 
 // Minimal fakes — auth tests don't care about snapshot contents, only that the
@@ -56,6 +57,7 @@ async function start(opts: { queryTokenSunsetDate?: Date }): Promise<{ server: S
     bus: fakeBus,
     store: fakeStore,
     authSecret: SECRET,
+    revocationStore: new LocalRevocationStore(),
     connectionQueueMax: 10,
     queryTokenSunsetDate: opts.queryTokenSunsetDate,
   });

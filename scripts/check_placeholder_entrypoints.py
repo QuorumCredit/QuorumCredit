@@ -100,6 +100,9 @@ def main() -> int:
         if not re.fullmatch(r"#\d+", issue):
             print(f"allowlist entry {name} has no issue number (got {issue!r})")
             return 1
+        if issue == "#0000":
+            print(f"allowlist entry {name} still uses placeholder issue #0000; assign a real issue number")
+            return 1
     if new:
         print("Placeholder public entrypoints without an allowlisted issue:")
         for n in new:

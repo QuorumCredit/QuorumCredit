@@ -505,4 +505,48 @@ mod governance_tests {
         assert_eq!(post_report.total_slashed, 50_000);
         assert_eq!(post_report.slash_ids.get(0).unwrap(), 1);
     }
+
+    // ── Issue #2232: vote_risk_threshold repeat vote & stake weighting ────────
+
+    #[test]
+    fn test_vote_risk_threshold_repeat_vote_returns_already_voted() {
+        let s = setup(1, 1);
+        let borrower = Address::generate(&s.env);
+        let voter = Address::generate(&s.env);
+
+        StellarAssetClient::new(&s.env, &s.token).mint(&voter, &1_000_000);
+        s.client.vouch(&voter, &borrower, &1_000_000, &s.token, &None);
+
+        // First vote is accepted.
+        let first = s.client.try_vote_risk_threshold(&voter, &borrower, &true);
+        assert!(first.is_ok());
+
+        // A second vote from the same voter must be rejected.
+        let second = s.client.try_vote_risk_threshold(&voter, &borrower, &true);
+        assert_eq!(second, Err(Ok(crate::errors::ContractError::AlreadyVoted)));
+    }
+
+    #[test]
+    fn test_vote_risk_threshold_weights_by_verified_stake() {
+        let s = setup(1, 1);
+        let borrower = Address::generate(&s.env);
+        let voter = Address::generate(&s.env);
+
+        // Stake well above the legacy fixed weight of 1_000.
+        let stake = 500_000i128;
+        StellarAssetClient::new(&s.env, &s.token).mint(&voter, &stake);
+        s.client.vouch(&voter, &borrower, &stake, &s.token, &None);
+
+        s.client.vote_risk_threshold(&voter, &borrower, &true);
+
+        let votes_for = s.env.as_contract(&s.contract_id, || {
+            s.env
+                .storage()
+                .persistent()
+                .get::<_, i128>(&DataKey::RiskThresholdVotesFor(borrower.clone()))
+                .unwrap_or(0)
+        });
+        assert_eq!(votes_for, stake);
+        assert_ne!(votes_for, 1_000);
+    }
 }
