@@ -235,6 +235,8 @@ mod sbt_stake_not_unlocked_test;
 mod sbt_marketplace_ownership_test;
 #[cfg(test)]
 mod sbt_insurance_test;
+#[cfg(test)]
+mod sbt_marketplace_test;
 mod weighted_stake_overflow_test;
 mod diversification_empty_history_test;
 mod loan_accrued_interest_overflow_test;
@@ -5707,5 +5709,53 @@ impl QuorumCreditContract {
     /// Total coverage currently committed across SBT insurance policies.
     pub fn get_sbt_committed_coverage(env: Env) -> i128 {
         sbt_insurance::get_sbt_insurance_committed_coverage(&env)
+    }
+}
+
+// ── Issue #2266: SBT marketplace entrypoints ─────────────────────────────────
+
+#[contractimpl]
+impl QuorumCreditContract {
+    pub fn list_sbt_in_marketplace(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        metadata: Bytes,
+        tag: Bytes,
+    ) -> Result<(), ContractError> {
+        sbt_marketplace::list_sbt_in_marketplace(&env, holder, sbt_id, metadata, tag)
+    }
+
+    pub fn update_sbt_marketplace_listing(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+        metadata: Bytes,
+        tag: Bytes,
+    ) -> Result<(), ContractError> {
+        sbt_marketplace::update_sbt_marketplace_listing(&env, holder, sbt_id, metadata, tag)
+    }
+
+    pub fn remove_sbt_marketplace_listing(
+        env: Env,
+        holder: Address,
+        sbt_id: u64,
+    ) -> Result<(), ContractError> {
+        sbt_marketplace::remove_sbt_marketplace_listing(&env, holder, sbt_id)
+    }
+
+    pub fn search_sbt_marketplace(env: Env, query_tag: Bytes) -> Vec<u64> {
+        sbt_marketplace::search_sbt_marketplace(&env, query_tag)
+    }
+
+    pub fn get_sbt_marketplace_listing(
+        env: Env,
+        sbt_id: u64,
+    ) -> Result<sbt_marketplace::SbtMarketplaceListing, ContractError> {
+        sbt_marketplace::get_sbt_marketplace_listing(&env, sbt_id)
+    }
+
+    pub fn get_sbt_marketplace_stats(env: Env) -> sbt_marketplace::SbtMarketplaceStats {
+        sbt_marketplace::get_sbt_marketplace_stats(&env)
     }
 }

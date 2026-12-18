@@ -222,21 +222,10 @@ pub fn list_sbt_in_marketplace(
         return Err(ContractError::InvalidAmount);
     }
 
-    // Verify ownership against the SBT ownership record if one exists
-    if let Some(privacy) = env.storage().persistent().get::<_, crate::sbt_privacy_modes::SbtPrivacyRecord>(&DataKey::SbtPrivacy(sbt_id)) {
-        if privacy.holder != holder {
-            return Err(ContractError::UnauthorizedCaller);
-        }
-    }
-    if let Some(lineage) = env.storage().persistent().get::<_, crate::sbt_lineage::SbtLineageNode>(&DataKey::SbtLineage(sbt_id)) {
-        if lineage.holder != holder {
-            return Err(ContractError::UnauthorizedCaller);
-        }
-    }
-    if let Some(insurance) = env.storage().persistent().get::<_, crate::sbt_insurance::SbtInsuranceRecord>(&DataKey::SbtInsurance(sbt_id)) {
-        if insurance.holder != holder {
-            return Err(ContractError::UnauthorizedCaller);
-        }
+    // Only the recorded owner may list. An SBT with no ownership record cannot
+    // be listed, otherwise anyone could claim an unregistered `sbt_id`.
+    if crate::sbt_insurance::get_sbt_owner(env, sbt_id) != Some(holder.clone()) {
+        return Err(ContractError::UnauthorizedCaller);
     }
 
     // Reject if an active listing already exists
