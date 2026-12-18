@@ -348,4 +348,54 @@ mod tests {
             assert_eq!(env.events().all().events().len(), 0);
         });
     }
+
+    /// Issue #2272: a missing (insufficient) proof must be rejected through the
+    /// contract ABI, and a rejected proof must not consume its nonce.
+    #[test]
+    fn missing_proof_is_rejected_through_abi() {
+        let env = Env::default();
+        let contract_id = setup_contract(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let holder = Address::generate(&env);
+
+        // 0x8000... has zero leading zero bits, below the default difficulty of 2.
+        let weak_nonce = 0x8000_0000_0000_0000u64;
+        let result = client.try_require_pow_for_operation(&holder, &weak_nonce);
+        assert_eq!(result, Err(Ok(ContractError::InsufficientProofOfWork)));
+        assert!(!client.is_nonce_used(&holder, &weak_nonce));
+    }
+
+    /// Issue #2272: a valid proof is accepted exactly once through the ABI.
+    #[test]
+    fn valid_proof_is_accepted_once_through_abi() {
+        let env = Env::default();
+        let contract_id = setup_contract(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let holder = Address::generate(&env);
+        let nonce = 1u64; // 63 leading zero bits, meets any difficulty
+
+        client.require_pow_for_operation(&holder, &nonce);
+        assert!(client.is_nonce_used(&holder, &nonce));
+        assert_eq!(client.get_operation_count(), 1);
+
+        let replay = client.try_require_pow_for_operation(&holder, &nonce);
+        assert_eq!(replay, Err(Ok(ContractError::NonceAlreadyUsed)));
+    }
+
+    /// Issue #2272: the difficulty read and the history read are exposed.
+    #[test]
+    fn difficulty_and_history_are_readable_through_abi() {
+        let env = Env::default();
+        let contract_id = setup_contract(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+        assert_eq!(client.get_pow_difficulty(), DEFAULT_POW_DIFFICULTY);
+        assert_eq!(client.get_pow_difficulty_history().len(), 0);
+
+        // The admin-gated write is exercised at module level; the ABI reads below
+        // observe its effect.
+        env.as_contract(&contract_id, || set_pow_difficulty(&env, 5).unwrap());
+        assert_eq!(client.get_pow_difficulty(), 5);
+        assert_eq!(client.get_pow_difficulty_history().len(), 1);
+    }
 }
