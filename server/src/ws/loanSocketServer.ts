@@ -10,6 +10,7 @@ import type { PubSubBus } from "../pubsub/PubSubBus.js";
 import { EVENTS_CHANNEL, type BroadcastEvent, type SubscribePayload } from "../types.js";
 import { metrics } from "../http/metricsRegistry.js";
 import type { RevocationStore } from "../auth/jtiRevocationStore.js";
+import { DEFAULT_WS_MAX_PAYLOAD_BYTES } from "./wsPayloadLimit.js";
 
 export interface LoanSocketServerOptions {
   httpServer: HttpServer;
@@ -96,6 +97,8 @@ export const WS_CLOSE_IDLE_TIMEOUT = 4008;
 export function attachLoanSocketServer(opts: LoanSocketServerOptions): SocketIOServer {
   const io = new SocketIOServer(opts.httpServer, {
     cors: { origin: opts.allowedOrigins ?? [] },
+    // Issue #2293: explicit inbound frame cap (socket.io defaults to 1 MB).
+    maxHttpBufferSize: DEFAULT_WS_MAX_PAYLOAD_BYTES,
   });
 
   const projector = new LoanProjector();

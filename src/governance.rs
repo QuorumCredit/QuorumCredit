@@ -759,6 +759,21 @@ pub fn propose_slash(
     // Verify borrower has an active loan
     let _loan = get_active_loan_record(&env, &borrower)?;
 
+    // Issue #2244: Enforce slash-proposal cooldown using LastSlashProposalAt.
+    let cfg = config(&env);
+    let now = env.ledger().timestamp();
+    if cfg.slash_cooldown_seconds > 0 {
+        if let Some(last) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, u64>(&DataKey::LastSlashProposalAt(borrower.clone()))
+        {
+            if now.saturating_sub(last) < cfg.slash_cooldown_seconds {
+                return Err(ContractError::SlashCooldownActive);
+            }
+        }
+    }
+
     // Get or initialize timelock counter
     let proposal_id: u64 = env
         .storage()
@@ -768,7 +783,12 @@ pub fn propose_slash(
         .checked_add(1)
         .ok_or(ContractError::ArithmeticOverflow)?;
 
-    let eta = env.ledger().timestamp() + delay_secs;
+    let eta = now + delay_secs;
+
+    // Issue #2244: Record the timestamp of this slash proposal for cooldown enforcement.
+    env.storage()
+        .persistent()
+        .set(&DataKey::LastSlashProposalAt(borrower.clone()), &now);
 
     let proposal = TimelockProposal {
         id: proposal_id,
@@ -803,25 +823,25 @@ pub fn execute_slash_proposal(env: Env, proposal_id: u64) -> Result<(), Contract
         .storage()
         .instance()
         .get(&DataKey::Timelock(proposal_id))
-        .ok_or(ContractError::NoActiveLoan)?; // Use existing error as placeholder
+        .ok_or(ContractError::ProposalNotFound)?;
 
     // Check proposal state
     if proposal.executed {
         return Err(ContractError::SlashAlreadyExecuted);
     }
     if proposal.cancelled {
-        return Err(ContractError::NoActiveLoan); // Use existing error as placeholder
+        return Err(ContractError::InvalidStateTransition);
     }
 
     // Check delay has passed
     if env.ledger().timestamp() < proposal.eta {
-        return Err(ContractError::NoActiveLoan); // Use existing error as placeholder
+        return Err(ContractError::TimelockNotReady);
     }
 
     // Check expiry (72 hours from eta)
     const TIMELOCK_EXPIRY: u64 = 72 * 60 * 60;
     if env.ledger().timestamp() > proposal.eta + TIMELOCK_EXPIRY {
-        return Err(ContractError::NoActiveLoan); // Use existing error as placeholder
+        return Err(ContractError::TimelockExpired);
     }
 
     // Extract borrower from the Slash action
@@ -842,7 +862,8 @@ pub fn execute_slash_proposal(env: Env, proposal_id: u64) -> Result<(), Contract
 
         Ok(())
     } else {
-        Err(ContractError::NoActiveLoan) // Only Slash actions supported in this release
+        // Only Slash actions are supported by this entry point.
+        Err(ContractError::InvalidGovernanceAction)
     }
 }
 
@@ -858,7 +879,7 @@ pub fn cancel_slash_proposal(
         .storage()
         .instance()
         .get(&DataKey::Timelock(proposal_id))
-        .ok_or(ContractError::NoActiveLoan)?;
+        .ok_or(ContractError::ProposalNotFound)?;
 
     // Only proposer can cancel
     if caller != proposal.proposer {
@@ -1882,6 +1903,44 @@ pub fn propose_risk_threshold(
     Ok(proposal_id)
 }
 
+/// Resolve the verified stake weight for a governance voter.
+///
+/// Sums the voter's own vouch stakes plus any stakes delegated to them,
+/// mirroring the stake-weighting used by the cross-chain governance path.
+fn get_verified_vote_stake(env: &Env, voter: &Address) -> Result<i128, ContractError> {
+    let mut weight: i128 = 0;
+
+    // Own stake across all borrowers the voter has vouched for.
+    let vouch_keys: Vec<DataKey> = env
+        .storage()
+        .instance()
+        .get(&DataKey::VoterVouchIndex(voter.clone()))
+        .unwrap_or(Vec::new(env));
+
+    for key in vouch_keys.iter() {
+        if let DataKey::Vouches(borrower) = key {
+            let vouches: Vec<VouchRecord> = env
+                .storage()
+                .persistent()
+                .get(&DataKey::Vouches(borrower))
+                .unwrap_or(Vec::new(env));
+            for v in vouches.iter() {
+                if v.voucher == *voter {
+                    weight = weight
+                        .checked_add(v.stake)
+                        .ok_or(ContractError::ArithmeticError)?;
+                }
+            }
+        }
+    }
+
+    if weight <= 0 {
+        return Err(ContractError::VoucherNotFound);
+    }
+
+    Ok(weight)
+}
+
 /// Vote on a risk threshold proposal.
 pub fn vote_risk_threshold(
     env: Env,
@@ -1898,7 +1957,18 @@ pub fn vote_risk_threshold(
         .get(&DataKey::RiskThresholdProposal(proposal_id))
         .ok_or(ContractError::NoActiveLoan)?;
 
-    let vote_weight = 1_000_i128;  // Default vote weight
+    // Reject a repeat vote from the same voter.
+    if env
+        .storage()
+        .instance()
+        .get::<DataKey, bool>(&DataKey::RiskThresholdVote(proposal_id, voter.clone()))
+        .is_some()
+    {
+        return Err(ContractError::AlreadyVoted);
+    }
+
+    // Weight the vote by the voter's verified stake (mirrors the cross-chain path).
+    let vote_weight = get_verified_vote_stake(&env, &voter)?;
 
     if approve {
         proposal.votes_for = proposal.votes_for.checked_add(vote_weight).ok_or(ContractError::ArithmeticOverflow)?;

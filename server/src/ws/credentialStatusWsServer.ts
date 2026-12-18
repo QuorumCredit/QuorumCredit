@@ -22,7 +22,9 @@ import {
   type CredentialStatusChange,
 } from "../credentials/credentialStore.js";
 import { metrics as opsMetrics } from "../http/metricsRegistry.js";
+import { redactForViewer } from "../credentials/privacyPolicy.js";
 import { extractWsToken, selectAuthSubprotocol } from "./wsAuthToken.js";
+import { resolveMaxPayloadBytes } from "./wsPayloadLimit.js";
 
 export interface CredentialStatusWsOptions {
   httpServer: HttpServer;
@@ -43,6 +45,8 @@ export interface CredentialStatusWsOptions {
    * recommended path) is unaffected.
    */
   queryTokenSunsetDate?: Date;
+  /** Largest inbound frame accepted, measured after decompression. Default 64 KiB (issue #2293). */
+  maxPayloadBytes?: number;
 }
 
 type StatusFields = {
@@ -52,14 +56,17 @@ type StatusFields = {
   changedAt: number;
 };
 
+/** Status fields as sent to a client: holderId is null unless the client is the holder (issue #2295). */
+type ViewedStatusFields = Omit<StatusFields, "holderId"> & { holderId: string | null };
+
 type ClientFrame =
   | { type: "subscribe"; credentialIds?: string[]; holderId?: string }
   | { type: "unsubscribe"; credentialIds?: string[]; holderId?: string }
   | { type: "ping" };
 
 type ServerFrame =
-  | { type: "snapshot"; credentialId: string; seq: number; state: StatusFields | null }
-  | { type: "delta"; credentialId: string; seq: number; changes: Partial<StatusFields> }
+  | { type: "snapshot"; credentialId: string; seq: number; state: ViewedStatusFields | null }
+  | { type: "delta"; credentialId: string; seq: number; changes: Partial<ViewedStatusFields> }
   | { type: "subscribed"; credentialIds: string[]; holderIds: string[] }
   | { type: "error"; error: string }
   | { type: "pong" };
@@ -67,6 +74,8 @@ type ServerFrame =
 interface Subscriber {
   socket: WebSocket;
   clientKey: string;
+  /** Token subject of the connection; used to decide whether holder fields are visible. */
+  viewerId: string | undefined;
   credentialIds: Set<string>;
   holderIds: Set<string>;
   /** Last state sent per credential — the base for delta encoding. */
@@ -183,6 +192,24 @@ export function diffStatus(
   return changes;
 }
 
+/**
+ * Issue #2295: holderId is visible only to the credential's holder. Other subscribers
+ * (for example a verifier watching a credential) receive null in its place.
+ */
+function viewFor(sub: Subscriber, state: StatusFields): ViewedStatusFields {
+  return redactForViewer(state, state.holderId, sub.viewerId ?? "", ["holderId"]) as ViewedStatusFields;
+}
+
+function viewChanges(
+  sub: Subscriber,
+  ownerId: string,
+  changes: Partial<StatusFields>
+): Partial<ViewedStatusFields> {
+  // Only redact when the delta touches holderId, so other deltas keep their shape.
+  if (!("holderId" in changes)) return changes;
+  return redactForViewer(changes, ownerId, sub.viewerId ?? "", ["holderId"]) as Partial<ViewedStatusFields>;
+}
+
 function currentState(credentialId: string): StatusFields | null {
   const credential = credentialStore.getCredential(credentialId);
   if (!credential) return null;
@@ -197,7 +224,13 @@ function currentState(credentialId: string): StatusFields | null {
 export function attachCredentialStatusWsServer(opts: CredentialStatusWsOptions): WebSocketServer {
   const path = opts.path ?? "/ws/credentials/status";
   const maxSubs = opts.maxSubscriptionsPerConnection ?? 500;
-  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: true, handleProtocols: selectAuthSubprotocol });
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: true,
+    // Explicit inbound limit: with compression on, ws checks this against the inflated size.
+    maxPayload: resolveMaxPayloadBytes(opts.maxPayloadBytes),
+    handleProtocols: selectAuthSubprotocol,
+  });
   const pool = new CredentialStatusConnectionPool(
     opts.maxConnections ?? 1000,
     opts.maxConnectionsPerClient ?? 5
@@ -216,13 +249,13 @@ export function attachCredentialStatusWsServer(opts: CredentialStatusWsOptions):
     }
     if (!prev) {
       sub.lastSent.set(credentialId, state);
-      send(sub, { type: "snapshot", credentialId, seq: ++sub.seq, state });
+      send(sub, { type: "snapshot", credentialId, seq: ++sub.seq, state: viewFor(sub, state) });
       return;
     }
     const changes = diffStatus(prev, state);
     if (!changes) return;
     sub.lastSent.set(credentialId, state);
-    send(sub, { type: "delta", credentialId, seq: ++sub.seq, changes });
+    send(sub, { type: "delta", credentialId, seq: ++sub.seq, changes: viewChanges(sub, state.holderId, changes) });
     opsMetrics.incCounter("qc_credential_status_ws_deltas_total");
   };
 
@@ -269,7 +302,7 @@ export function attachCredentialStatusWsServer(opts: CredentialStatusWsOptions):
       return;
     }
     const token = resolution.token ?? "";
-    const result = verifyToken(opts.authSecret, token);
+    const result = await verifyToken(opts.authSecret, token, opts.revocationStore);
     if (!result.valid) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
@@ -289,6 +322,7 @@ export function attachCredentialStatusWsServer(opts: CredentialStatusWsOptions):
       const sub: Subscriber = {
         socket: ws,
         clientKey,
+        viewerId: result.payload.sub,
         credentialIds: new Set(),
         holderIds: new Set(),
         lastSent: new Map(),

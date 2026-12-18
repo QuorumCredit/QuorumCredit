@@ -5,6 +5,7 @@ import { issueToken } from "../auth/tokens.js";
 import { loadApiKeyStore, type ApiKeyStore } from "../auth/apiKeyStore.js";
 import { defaultAuthRateLimiter, type AuthRateLimiter } from "../auth/rateLimiter.js";
 import { metrics } from "./metricsRegistry.js";
+import { handleI18nMissingKeyReport } from "./i18nMissingKeyTelemetry.js";
 import { expenseStore, isExpenseCategory, isValidExpenseAmount } from "../expenses/expenseStore.js";
 import { loanCartStore } from "../cart/loanCartStore.js";
 import { batchVerificationStore } from "../batch/batchVerificationStore.js";
@@ -48,10 +49,19 @@ import {
 } from "../auth/managementAccess.js";
 import { analyticsService } from "../credentials/analyticsService.js";
 import { getClientIp } from "./clientIp.js";
+// Verification path: fallback chain + cache + advisory fraud score (#2296).
+import { identityVerificationService } from "../credentials/identityVerificationService.js";
+import {
+  VerificationStatusService,
+  type VerificationStatusView,
+} from "../verification/verificationStatusService.js";
+import { VerificationUnavailableError } from "../verification/fallbackChain.js";
 
 export interface RouteContext {
   authSecret: string;
   tokenTtlSeconds: number;
+  /** Verification-status chain + cache (#2296). Defaults to the process-wide service. */
+  verificationStatusService?: VerificationStatusService;
   webhookSecret?: string; // Optional: secret for receiving webhooks
   /** Issue #1227 — undefined only in tests/callers that don't wire cost allocation. */
   costAllocator?: CostAllocator;
@@ -84,6 +94,17 @@ export interface RouteContext {
   /** Issue #2155 — Configured trusted proxy addresses for secure client IP extraction. */
   trustedProxies?: string[] | Set<string>;
 }
+
+/** Process-wide verification-status service (#2296). Route handlers use ctx.verificationStatusService when set. */
+export const defaultVerificationStatusService = new VerificationStatusService({
+  credentialStore,
+  hasValidDocument: (credentialId) => identityVerificationService.isDocumentValid(credentialId),
+  getFraudAssessment: (credentialId) => identityVerificationService.getFraudAssessment(credentialId),
+});
+// A credential status change alters what a cached verification result would say.
+credentialStore.onStatusChange((change: { credentialId: string }) => {
+  defaultVerificationStatusService.invalidate(change.credentialId);
+});
 
 /**
  * Gate for mutating endpoints (issue #1229): while `ctx.partitionGuard` reports this
@@ -155,6 +176,20 @@ interface CartRequestBody {
   borrower?: string;
   amount?: number;
   tenureSeconds?: number;
+}
+
+/** Response body for verification-status: the stored record plus the live decision and advisory fraud score. */
+function verificationStatusBody(view: VerificationStatusView, cached: boolean) {
+  return {
+    ...view.record,
+    credentialId: view.credentialId,
+    verified: view.verified,
+    attestorId: view.attestorId,
+    fallbackUsed: view.fallbackUsed,
+    fraudRisk: view.fraudRisk,
+    requiresReview: view.requiresReview,
+    cached,
+  };
 }
 
 /** Minimal router for the handful of REST endpoints this service exposes — not
@@ -258,6 +293,12 @@ function dispatchHttpRequest(
     return;
   }
 
+  // Issue #2308: dashboard reports missing translation keys (sendBeacon, no auth).
+  if (req.method === "POST" && url.pathname === "/api/v1/telemetry/i18n-missing-key") {
+    void handleI18nMissingKeyReport(req, res);
+    return;
+  }
+
   if (url.pathname.startsWith("/api/v1/")) {
     handleApiV1Request(req, res, url, {
       authSecret: ctx.authSecret,
@@ -286,9 +327,31 @@ function dispatchHttpRequest(
     return;
   }
 
+  // Insurance marketplace (Issue #2300): quotes and the claim lifecycle, all bearer-authenticated.
+  if (url.pathname.startsWith("/insurance/")) {
+    void handleInsuranceRequest(req, res, url, {
+      authSecret: ctx.authSecret,
+      revocationStore: ctx.revocationStore,
+    });
+    return;
+  }
+
   // Search endpoints (Issue #1588)
   if (url.pathname.startsWith("/api/search") && ctx.searchService) {
     handleSearchRequest(req, res, { searchService: ctx.searchService });
+    return;
+  }
+
+  // Issue #2301: GET /loans/{id}/forecast and POST /loans/{id}/forecast/accuracy.
+  const forecastMatch = url.pathname.match(/^\/loans\/([^/]+)\/forecast$/);
+  if (forecastMatch) {
+    handleLoanForecastRequest(req, res, decodeURIComponent(forecastMatch[1] as string), url);
+    return;
+  }
+
+  const forecastAccuracyMatch = url.pathname.match(/^\/loans\/([^/]+)\/forecast\/accuracy$/);
+  if (forecastAccuracyMatch) {
+    handleRecordForecastAccuracy(req, res, decodeURIComponent(forecastAccuracyMatch[1] as string));
     return;
   }
 
@@ -343,8 +406,11 @@ function dispatchHttpRequest(
     }
 
     if (req.method === "GET") {
+      // Issue #2291: reads are paged. Default 100 rows, at most 500 per page.
+      const limit = parseBoundedInt(url.searchParams.get("limit"), 1, 500, 100);
+      const offset = parseBoundedInt(url.searchParams.get("offset"), 0, Number.MAX_SAFE_INTEGER, 0);
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(expenseStore.listExpenses(loanId)));
+      res.end(JSON.stringify(expenseStore.listExpenses(loanId, { limit, offset })));
       return;
     }
   }
@@ -886,7 +952,9 @@ function dispatchHttpRequest(
         body.apiKey,
         ctx.tokenTtlSeconds,
         body.borrower,
-        keyStore.getTier(body.apiKey)
+        keyStore.getTier(body.apiKey),
+        // Issue #2300: carry the provisioned role so role-gated routes (claim decisions) can authorize it.
+        keyStore.getRole?.(body.apiKey)
       );
 
       // Issue #1593: Register token with expiration monitor
@@ -1102,6 +1170,7 @@ function dispatchHttpRequest(
           credential.expiresAt
         );
 
+        (ctx.verificationStatusService ?? defaultVerificationStatusService).invalidate(body.credentialId);
         metrics.incCounter("qc_identity_verifications_initiated_total");
         res.writeHead(201, { "content-type": "application/json" });
         res.end(
@@ -1126,17 +1195,31 @@ function dispatchHttpRequest(
   );
   if (verificationStatusMatch && req.method === "GET") {
     const credentialId = decodeURIComponent(verificationStatusMatch[1] as string);
+    const statusService = ctx.verificationStatusService ?? defaultVerificationStatusService;
 
-    const verification = credentialStore.getVerification(credentialId);
-    if (!verification) {
-      res.writeHead(404, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "verification not found" }));
-      return;
-    }
-
-    metrics.incCounter("qc_verification_status_checks_total");
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify(verification));
+    statusService
+      .getStatus(credentialId)
+      .then((result) => {
+        if (!result) {
+          res.writeHead(404, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "verification not found" }));
+          return;
+        }
+        metrics.incCounter("qc_verification_status_checks_total");
+        if (result.cached) metrics.incCounter("qc_verification_status_cache_hits_total");
+        if (result.view.fallbackUsed) metrics.incCounter("qc_verification_status_fallback_total");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(verificationStatusBody(result.view, result.cached)));
+      })
+      .catch((error: unknown) => {
+        if (error instanceof VerificationUnavailableError) {
+          res.writeHead(503, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "verification temporarily unavailable" }));
+          return;
+        }
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "verification failed" }));
+      });
     return;
   }
 
@@ -1220,6 +1303,7 @@ function dispatchHttpRequest(
           collectCredentialSignals(credentialStore, credential)
         );
 
+        (ctx.verificationStatusService ?? defaultVerificationStatusService).invalidate(credentialId);
         metrics.incCounter("qc_documents_verified_total");
         res.writeHead(201, { "content-type": "application/json" });
         res.end(JSON.stringify(verification));

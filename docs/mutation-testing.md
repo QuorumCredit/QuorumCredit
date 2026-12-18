@@ -72,7 +72,6 @@ Scope is defined in `mutants.toml` at the repository root. The mutation scope co
 | `src/governance_proposal_testing.rs` | Proposal scenario test fixtures and generators |
 | `src/cross_chain_test_scenarios.rs` | Cross-chain test scenarios harness |
 | `src/regression_tests.rs` | Historical regression test suite |
-| `src/synthetic_monitoring.rs` | Off-chain simulated health check harness |
 | `src/detection.rs` | Off-chain anomaly detection rule evaluation harness |
 | `src/types.rs` | Pure struct/enum declarations and DataKey definitions (no logic) |
 | `src/errors.rs` | Static error code enum definitions (no logic) |

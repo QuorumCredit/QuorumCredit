@@ -198,3 +198,38 @@ impl ReputationNftContract {
 //   let nft_id = env.register_contract(None, ReputationNftContract);
 //
 // No additional test-only wrapper is required.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::{
+        testutils::{Address as _, MockAuth, MockAuthInvoke},
+        IntoVal,
+    };
+
+    #[test]
+    fn third_party_cannot_initialize_itself_as_minter() {
+        let env = Env::default();
+        let id = env.register(ReputationNftContract, ());
+        let client = ReputationNftContractClient::new(&env, &id);
+        let third_party = Address::generate(&env);
+
+        // Consent from the proposed minter alone cannot authorize deployment.
+        let result = client
+            .mock_auths(&[MockAuth {
+                address: &third_party,
+                invoke: &MockAuthInvoke {
+                    contract: &id,
+                    fn_name: "initialize",
+                    args: (&third_party,).into_val(&env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_initialize(&third_party);
+
+        assert!(result.is_err());
+        env.as_contract(&id, || {
+            assert!(!env.storage().instance().has(&RepKey::Minter));
+        });
+    }
+}

@@ -494,6 +494,9 @@ pub fn repay(env: Env, borrower: Address, payment: i128) -> Result<(), ContractE
         let outstanding_principal = (loan.amount - loan.amount_repaid).max(0);
         let new_interest =
             calculate_daily_compound_interest(outstanding_principal, days_elapsed);
+        // Issue #2251: loyal borrowers pay a reduced effective interest rate.
+        let new_interest =
+            crate::loyalty::apply_loyalty_interest_discount(&env, &borrower, new_interest);
         // Issue #2068: surface overflow as ArithmeticError instead of silently
         // saturating accrued interest to i128::MAX.
         loan.accrued_interest = loan
@@ -571,6 +574,8 @@ pub fn repay(env: Env, borrower: Address, payment: i128) -> Result<(), ContractE
         let repaid_principal = loan.amount_repaid.checked_mul(loan.amount).ok_or(ContractError::ArithmeticError)? / total_owed;
         let remaining_principal = loan.amount.checked_sub(repaid_principal).ok_or(ContractError::ArithmeticError)?;
         penalty = remaining_principal.checked_mul(cfg.prepayment_penalty_bps as i128).ok_or(ContractError::ArithmeticError)? / BPS_DENOMINATOR;
+        // Issue #2251: loyal borrowers receive a fee waiver on prepayment penalties.
+        penalty = crate::loyalty::apply_loyalty_fee_waiver(&env, &borrower, penalty);
     }
 
     let fully_repaid = loan.amount_repaid >= total_owed;
@@ -857,7 +862,7 @@ pub fn release_slash_escrow(
         .storage()
         .persistent()
         .get(&DataKey::SlashEscrow(borrower.clone()))
-        .ok_or(ContractError::NoActiveLoan)?;
+        .ok_or(ContractError::NoEscrowFound)?;
     if env.ledger().timestamp() < release_ts {
         return Err(ContractError::TimelockNotReady);
     }
@@ -1940,6 +1945,13 @@ pub fn buyback_loan(
 
 // ── Issue #658: Automatic Repayment ───────────────────────────────────────────
 
+/// Enable automatic repayment for the borrower's active loan.
+///
+/// Requires the borrower's authorization. Once enabled, the contract attempts
+/// to pull the outstanding amount from the borrower at auto-repay time. If the
+/// borrower's balance is insufficient, the attempt is skipped and recorded
+/// (via `auto_repay_attempts`) without failing or defaulting the loan; the
+/// borrower can top up and the next attempt will retry.
 pub fn enable_auto_repay(env: Env, borrower: Address) -> Result<(), ContractError> {
     borrower.require_auth();
     require_not_paused(&env)?;
@@ -2107,6 +2119,12 @@ pub fn get_loan_with_privacy(
     Ok(get_loan(env, borrower))
 }
 
+/// Disable automatic repayment for the borrower's active loan.
+///
+/// Requires the borrower's authorization. After disabling, no further
+/// auto-repay attempts are made; any previously skipped attempts due to an
+/// insufficient balance are simply abandoned and the loan remains active
+/// until repaid manually or defaulted normally.
 pub fn disable_auto_repay(env: Env, borrower: Address) -> Result<(), ContractError> {
     borrower.require_auth();
     require_not_paused(&env)?;
@@ -2406,5 +2424,54 @@ mod repayment_arithmetic_tests {
     fn final_obligation_checks_accrued_interest_boundary() {
         assert_eq!(repayment_total(i128::MAX - 2, 1, 1), Ok(i128::MAX));
         assert_eq!(repayment_total(i128::MAX - 2, 1, 2), Err(ContractError::ArithmeticError));
+    }
+
+    #[test]
+    fn release_slash_escrow_returns_no_escrow_found_when_missing() {
+        use super::release_slash_escrow;
+        use crate::types::DataKey;
+        use soroban_sdk::testutils::Address as _;
+        use soroban_sdk::{Address, Env, Vec};
+
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let mut admins = Vec::new(&env);
+        admins.push_back(admin);
+
+        // Ensure no escrow record exists for the borrower.
+        env.storage()
+            .persistent()
+            .remove(&DataKey::SlashEscrow(borrower.clone()));
+
+        let result = release_slash_escrow(env.clone(), admins, borrower);
+        assert_eq!(result, Err(ContractError::NoEscrowFound));
+    }
+
+    #[test]
+    fn request_loan_returns_active_loan_exists_for_second_loan() {
+        use super::request_loan;
+        use crate::types::DataKey;
+        use soroban_sdk::testutils::Address as _;
+        use soroban_sdk::{Address, Env, String};
+
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+        let token = Address::generate(&env);
+
+        // Simulate an already-active loan for this borrower.
+        env.storage()
+            .persistent()
+            .set(&DataKey::ActiveLoan(borrower.clone()), &1u64);
+
+        let result = request_loan(
+            env.clone(),
+            borrower,
+            1_000,
+            100,
+            String::from_str(&env, "test"),
+            token,
+        );
+        assert_eq!(result, Err(ContractError::ActiveLoanExists));
     }
 }

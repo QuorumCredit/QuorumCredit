@@ -21,6 +21,29 @@ use crate::helpers::{
 use crate::types::DataKey;
 pub use crate::types::RecurringPaymentConfig;
 
+/// Periodic payment configuration stored alongside a recurring schedule.
+/// Retained for issue #2244 so the periodic-payment path has a live reader
+/// and writer instead of a dead storage key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[soroban_sdk::contracttype]
+pub struct PeriodicPaymentConfig {
+    pub borrower: Address,
+    pub token: Address,
+    pub amount: i128,
+    pub frequency_secs: u64,
+    pub start_date: u64,
+}
+
+/// Status of a periodic payment schedule, updated on execution/failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[soroban_sdk::contracttype]
+pub struct PeriodicPaymentStatus {
+    pub active: bool,
+    pub next_payment_due: u64,
+    pub success_count: u32,
+    pub failure_count: u32,
+}
+
 /// Set up (or replace, after termination) a recurring repayment schedule for
 /// the caller's active loan.
 pub fn setup_recurring_payment(
@@ -66,6 +89,27 @@ pub fn setup_recurring_payment(
     env.storage()
         .persistent()
         .set(&DataKey::RecurringPayment(borrower.clone()), &config);
+
+    let periodic_config = PeriodicPaymentConfig {
+        borrower: borrower.clone(),
+        token: config.token.clone(),
+        amount,
+        frequency_secs,
+        start_date,
+    };
+    env.storage()
+        .persistent()
+        .set(&DataKey::PeriodicPaymentConfig(borrower.clone()), &periodic_config);
+
+    let periodic_status = PeriodicPaymentStatus {
+        active: true,
+        next_payment_due: start_date,
+        success_count: 0,
+        failure_count: 0,
+    };
+    env.storage()
+        .persistent()
+        .set(&DataKey::PeriodicPaymentStatus(borrower.clone()), &periodic_status);
 
     env.events().publish(
         (symbol_short!("recurpay"), symbol_short!("setup")),
@@ -125,6 +169,16 @@ pub fn execute_recurring_payment(env: Env, borrower: Address) -> Result<i128, Co
         .persistent()
         .set(&DataKey::RecurringPayment(borrower.clone()), &config);
 
+    let periodic_status = PeriodicPaymentStatus {
+        active: config.active,
+        next_payment_due: config.next_payment_due,
+        success_count: config.success_count,
+        failure_count: config.failure_count,
+    };
+    env.storage()
+        .persistent()
+        .set(&DataKey::PeriodicPaymentStatus(borrower.clone()), &periodic_status);
+
     env.events().publish(
         (symbol_short!("recurpay"), symbol_short!("executed")),
         (borrower, config.amount),
@@ -182,6 +236,16 @@ pub fn record_recurring_payment_failure(
         .persistent()
         .set(&DataKey::RecurringPayment(borrower.clone()), &config);
 
+    let periodic_status = PeriodicPaymentStatus {
+        active: config.active,
+        next_payment_due: config.next_payment_due,
+        success_count: config.success_count,
+        failure_count: config.failure_count,
+    };
+    env.storage()
+        .persistent()
+        .set(&DataKey::PeriodicPaymentStatus(borrower.clone()), &periodic_status);
+
     env.events().publish(
         (symbol_short!("recurpay"), symbol_short!("failed")),
         (borrower, config.retry_count),
@@ -205,6 +269,16 @@ pub fn terminate_recurring_payment(env: Env, borrower: Address) -> Result<(), Co
         .persistent()
         .set(&DataKey::RecurringPayment(borrower.clone()), &config);
 
+    let periodic_status = PeriodicPaymentStatus {
+        active: false,
+        next_payment_due: config.next_payment_due,
+        success_count: config.success_count,
+        failure_count: config.failure_count,
+    };
+    env.storage()
+        .persistent()
+        .set(&DataKey::PeriodicPaymentStatus(borrower.clone()), &periodic_status);
+
     env.events().publish(
         (symbol_short!("recurpay"), symbol_short!("terminate")),
         (borrower,),
@@ -217,6 +291,26 @@ pub fn get_recurring_payment(env: Env, borrower: Address) -> Option<RecurringPay
     env.storage()
         .persistent()
         .get(&DataKey::RecurringPayment(borrower))
+}
+
+/// Read the persisted periodic payment configuration for a borrower.
+pub fn get_periodic_payment_config(
+    env: Env,
+    borrower: Address,
+) -> Option<PeriodicPaymentConfig> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::PeriodicPaymentConfig(borrower))
+}
+
+/// Read the persisted periodic payment status for a borrower.
+pub fn get_periodic_payment_status(
+    env: Env,
+    borrower: Address,
+) -> Option<PeriodicPaymentStatus> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::PeriodicPaymentStatus(borrower))
 }
 
 /// Success rate in basis points (10_000 = 100%) across all execution attempts.

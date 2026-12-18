@@ -3,7 +3,7 @@ import type { EventStore } from "./eventStore.js";
 import { MetricsAggregator } from "./metricsAggregator.js";
 import { CostAllocator, type CostAllocatorConfig } from "../costs/costAllocator.js";
 import { PartitionGuard, type PartitionGuardConfig } from "../resilience/partitionGuard.js";
-import { EVENTS_CHANNEL, type BroadcastEvent } from "../types.js";
+import { EVENTS_CHANNEL, type BroadcastEvent, type IndexedEvent } from "../types.js";
 
 const LEADER_LOCK_KEY = "qc:bridge:leader";
 
@@ -16,6 +16,13 @@ export interface BridgeOptions {
   costAllocation: CostAllocatorConfig;
   partitionGuard: PartitionGuardConfig;
   onPublish?: (event: BroadcastEvent) => void;
+  /**
+   * Called for each newly indexed event this leader publishes, for webhook delivery
+   * (#2297). Events already in the indexer when this process started are history and
+   * are not passed here. Only the leader calls it, so each event is dispatched once per
+   * process that leads. See the handover note in the class comment.
+   */
+  onIndexedEvent?: (event: IndexedEvent) => void;
 }
 
 /**
@@ -39,6 +46,12 @@ export interface BridgeOptions {
  * currently holds the leader lock — read `/costs/report` from the leader, or treat
  * per-instance drift as expected in a multi-replica deployment without a shared store.
  *
+ * Webhook note (#2297): `onIndexedEvent` runs for events indexed after this process
+ * started. A leader handover replays the tail from id 0, so an event indexed after a
+ * new instance started may be dispatched by both the old and the new leader. Webhook
+ * delivery is at-least-once across handovers; receivers should de-duplicate on the
+ * event's `eventId`.
+ *
  * Partition note: `partitionGuard` (issue #1229) watches this same tick loop's
  * success/failure outcome. `failureThreshold` consecutive bus/store errors here flip
  * this instance into read-only mode; the next successful tick clears it and replays
@@ -53,6 +66,8 @@ export class Bridge {
   private stopped = false;
   private isLeader = false;
   private lastPublishedId = 0;
+  /** Highest event id present when this process started. Earlier rows are history (#2297). */
+  private dispatchFloor = 0;
 
   constructor(opts: BridgeOptions) {
     this.opts = opts;
@@ -62,6 +77,7 @@ export class Bridge {
 
   start(): void {
     this.stopped = false;
+    this.dispatchFloor = this.opts.store.getRecentEvents(1)[0]?.id ?? 0;
     void this.tick();
   }
 
@@ -93,6 +109,13 @@ export class Bridge {
           await this.opts.bus.publish(EVENTS_CHANNEL, JSON.stringify(broadcast));
           this.opts.onPublish?.(broadcast);
           this.lastPublishedId = event.id;
+          if (this.opts.onIndexedEvent && event.id > this.dispatchFloor) {
+            try {
+              this.opts.onIndexedEvent(event);
+            } catch {
+              // A failing dispatch hook must not stall the publish loop.
+            }
+          }
         }
       }
       this.partitionGuard.recordSuccess();

@@ -1056,6 +1056,46 @@ mod tests {
         assert_eq!(replay, Err(Ok(ContractError::ReplayAttackDetected)));
     }
 
+    /// Issue #2237: an invalid (zero or unregistered) origin chain id must be
+    /// rejected with `InvalidBridgeChain` rather than a generic error.
+    #[test]
+    fn test_repay_cross_chain_atomic_rejects_invalid_chain_id() {
+        let (env, contract_id) = make_env();
+        let borrower = Address::generate(&env);
+        let dummy_attestation = BridgeAttestation {
+            nonce: 0,
+            timestamp: 0,
+            confirmations: 0,
+            signature: BytesN::from_array(&env, &[0u8; 64]),
+        };
+
+        // Chain 0 (local chain) is never a valid cross-chain origin.
+        let result = env.as_contract(&contract_id, || {
+            repay_cross_chain_atomic_inner(
+                &env,
+                0u32,
+                1u64,
+                &borrower,
+                100i128,
+                dummy_attestation.clone(),
+            )
+        });
+        assert_eq!(result, Err(ContractError::InvalidBridgeChain));
+
+        // An unregistered chain id is likewise rejected.
+        let result = env.as_contract(&contract_id, || {
+            repay_cross_chain_atomic_inner(
+                &env,
+                9_999u32,
+                1u64,
+                &borrower,
+                100i128,
+                dummy_attestation,
+            )
+        });
+        assert_eq!(result, Err(ContractError::InvalidBridgeChain));
+    }
+
     /// Audit finding (#1455): every other state-mutating bridge entry point
     /// wraps its body in `acquire_lock`/`release_lock`; `repay_cross_chain_atomic`
     /// must do the same so a reentrant call is rejected rather than allowed to
@@ -1142,6 +1182,14 @@ pub fn repay_cross_chain_atomic(
     result
 }
 
+/// Returns `true` if `chain_id` has been registered as a bridge chain.
+fn is_registered_bridge_chain(env: &Env, chain_id: u32) -> bool {
+    env.storage()
+        .persistent()
+        .get(&DataKey::BridgeChain(chain_id))
+        .is_some()
+}
+
 fn repay_cross_chain_atomic_inner(
     env: &Env,
     origin_chain: u32,
@@ -1192,6 +1240,13 @@ fn repay_cross_chain_atomic_inner(
     // Validate payment amount
     if payment_amount <= 0 {
         return Err(ContractError::InvalidAmount);
+    }
+
+    // Validate the origin chain id: chain 0 is the local Stellar chain and is
+    // never a valid cross-chain origin. Unknown/unregistered chains are also
+    // rejected here so monitoring can key on `InvalidBridgeChain`.
+    if origin_chain == 0 || !is_registered_bridge_chain(env, origin_chain) {
+        return Err(ContractError::InvalidBridgeChain);
     }
 
     // Phase 1: Verify AND consume the bridge attestation (all-or-nothing).
