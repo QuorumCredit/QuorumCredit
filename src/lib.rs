@@ -20,6 +20,7 @@ pub mod audit_trail_compression;
 pub mod credential_batch;
 pub mod credential_rate_limit;
 pub mod credential_tamper_detection;
+pub mod quorum_slice_failover;
 pub mod credit_score;
 pub mod detection;
 pub mod cross_chain;
@@ -297,6 +298,9 @@ mod credential_rate_limit_test;
 mod issue_2140_2141_2142_2143_test;
 #[cfg(test)]
 mod rate_limit_and_batch_test;
+
+#[cfg(test)]
+mod issue_2253_2256_abi_test;
 
 pub use errors::ContractError;
 pub use types::*;
