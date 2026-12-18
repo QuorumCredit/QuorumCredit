@@ -237,6 +237,8 @@ mod sbt_marketplace_ownership_test;
 mod sbt_insurance_test;
 #[cfg(test)]
 mod sbt_marketplace_test;
+#[cfg(test)]
+mod multitoken_abi_test;
 mod weighted_stake_overflow_test;
 mod diversification_empty_history_test;
 mod loan_accrued_interest_overflow_test;
@@ -5757,5 +5759,144 @@ impl QuorumCreditContract {
 
     pub fn get_sbt_marketplace_stats(env: Env) -> sbt_marketplace::SbtMarketplaceStats {
         sbt_marketplace::get_sbt_marketplace_stats(&env)
+    }
+}
+
+// ── Issue #2267: multi-token entrypoints ─────────────────────────────────────
+//
+// The swap reentrancy guard (`acquire`, `release`, `assert_not_reentered`) is
+// deliberately not exposed: a public `acquire` would let anyone block swaps.
+// `repay_with_swap` takes it internally. `update_bridged_token_balance` is not
+// exposed either, as the tracked balance caps bridged withdrawals.
+
+#[contractimpl]
+impl QuorumCreditContract {
+    /// Admin: approve or revoke a bridge contract.
+    pub fn set_approved_bridge(
+        env: Env,
+        admin_signers: Vec<Address>,
+        bridge_contract: Address,
+        approved: bool,
+    ) -> Result<(), ContractError> {
+        bridge::set_approved_bridge(env, admin_signers, bridge_contract, approved)
+    }
+
+    /// Admin: register a bridged token served by an approved bridge contract.
+    pub fn register_bridge_token(
+        env: Env,
+        admin_signers: Vec<Address>,
+        token_address: Address,
+        bridge_contract: Address,
+        source_token_address: Address,
+        source_chain_id: u32,
+        price_bps: i128,
+    ) -> Result<(), ContractError> {
+        helpers::require_not_paused(&env)?;
+        helpers::require_admin_approval(&env, &admin_signers);
+        if !bridge::is_approved_bridge(&env, &bridge_contract) {
+            return Err(ContractError::UnauthorizedCaller);
+        }
+        multitoken_support::register_bridge_token(
+            &env,
+            token_address,
+            bridge_contract,
+            source_token_address,
+            source_chain_id,
+            price_bps,
+        )
+    }
+
+    pub fn get_bridge_metadata(env: Env, token_address: Address) -> Option<TokenBridgeMetadata> {
+        multitoken_support::get_bridge_metadata(&env, &token_address)
+    }
+
+    /// Admin: update a registered bridged token's price.
+    pub fn update_bridge_token_price(
+        env: Env,
+        admin_signers: Vec<Address>,
+        token_address: Address,
+        price_bps: i128,
+    ) -> Result<(), ContractError> {
+        helpers::require_not_paused(&env)?;
+        helpers::require_admin_approval(&env, &admin_signers);
+        multitoken_support::update_bridge_token_price(&env, &token_address, price_bps)
+    }
+
+    /// Admin: restrict which tokens may be swapped in to repay `loan_id`.
+    /// The primary token must be the loan's own token.
+    pub fn configure_loan_token_swap(
+        env: Env,
+        admin_signers: Vec<Address>,
+        loan_id: u64,
+        primary_token: Address,
+        allowed_swap_tokens: Vec<Address>,
+        dex_contract: Address,
+        max_slippage_bps: i128,
+    ) -> Result<(), ContractError> {
+        helpers::require_not_paused(&env)?;
+        helpers::require_admin_approval(&env, &admin_signers);
+        let loan: LoanRecord = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Loan(loan_id))
+            .ok_or(ContractError::NoActiveLoan)?;
+        if loan.token_address != primary_token {
+            return Err(ContractError::InvalidToken);
+        }
+        multitoken_support::configure_loan_token_swap(
+            &env,
+            loan_id,
+            primary_token,
+            allowed_swap_tokens,
+            dex_contract,
+            max_slippage_bps,
+        )
+    }
+
+    pub fn get_loan_token_swap_config(env: Env, loan_id: u64) -> Option<TokenSwapConfig> {
+        multitoken_support::get_loan_token_swap_config(&env, loan_id)
+    }
+
+    pub fn is_token_swap_allowed(
+        env: Env,
+        loan_id: u64,
+        payment_token: Address,
+    ) -> Result<bool, ContractError> {
+        multitoken_support::is_token_swap_allowed(&env, loan_id, &payment_token)
+    }
+
+    pub fn set_dex_contract(env: Env, admin_signers: Vec<Address>, dex_address: Address) {
+        helpers::require_admin_approval(&env, &admin_signers);
+        multitoken_support::set_dex_contract(&env, dex_address);
+    }
+
+    pub fn get_dex_contract(env: Env) -> Option<Address> {
+        multitoken_support::get_dex_contract(&env)
+    }
+
+    pub fn set_liquidity_tier_yield_bonuses(
+        env: Env,
+        admin_signers: Vec<Address>,
+        bonuses: Vec<i128>,
+    ) -> Result<(), ContractError> {
+        helpers::require_not_paused(&env)?;
+        helpers::require_admin_approval(&env, &admin_signers);
+        multitoken_support::set_liquidity_tier_yield_bonuses(&env, bonuses)
+    }
+
+    pub fn get_liquidity_tier_yield_bonuses(env: Env) -> Vec<i128> {
+        multitoken_support::get_liquidity_tier_yield_bonuses(&env)
+    }
+
+    pub fn calculate_dynamic_yield_bps(env: Env, base_yield_bps: i128, token: Address) -> i128 {
+        multitoken_support::calculate_dynamic_yield_bps(&env, base_yield_bps, &token)
+    }
+
+    pub fn calculate_yield_amount(
+        _env: Env,
+        stake: i128,
+        yield_bps: i128,
+    ) -> Result<i128, ContractError> {
+        multitoken_support::calculate_yield_amount(stake, yield_bps)
     }
 }
