@@ -42,6 +42,10 @@ pub mod vouch;
 pub mod vouch_reputation;
 pub mod zk_snarks;
 pub mod collateral_pool;
+// Issue #2280: off-chain Monte Carlo model. Compiled only for analysis builds so
+// the contract WASM does not carry code that no ABI function exposes.
+#[cfg(feature = "economic-simulation")]
+pub mod economic_simulation;
 pub mod syndication;
 pub mod vouch_syndication;
 pub mod loan_tokenization;
