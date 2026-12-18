@@ -66,15 +66,25 @@ const ADMIN_ROUTES: Array<[string, string]> = [
   ["GET", "/auth/not-yet-a-route"], // deny-by-default for the whole /auth namespace
 ];
 
+const OPERATOR_ROUTES: Array<[string, string]> = [
+  ["POST", "/admin/anonymize"],
+  ["GET", "/admin/anonymize/stats"],
+  ["POST", "/credentials/archive/sweep"],
+  ["POST", "/batch-verification/cancel"],
+  ["POST", "/credentials/deduplicate"],
+  ["GET", "/credentials/deduplicate/pending"],
+  ["POST", "/credentials/deduplicate/group-1/merge"],
+  ["GET", "/credentials/deduplicate/stats"],
+];
 
 describe("management routes require a bearer token (401 without one)", () => {
-  it.each(ADMIN_ROUTES)("%s %s", async (method, path) => {
+  it.each([...ADMIN_ROUTES, ...OPERATOR_ROUTES])("%s %s", async (method, path) => {
     const res = await call(method, path);
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ error: "bearer token required" });
   });
 
-  it.each(ADMIN_ROUTES)("%s %s rejects a forged token", async (method, path) => {
+  it.each([...ADMIN_ROUTES, ...OPERATOR_ROUTES])("%s %s rejects a forged token", async (method, path) => {
     const forged = tokenFor("ops", "admin", "attacker-secret");
     const res = await call(method, path, bearer(forged));
     expect(res.status).toBe(401);
@@ -84,6 +94,11 @@ describe("management routes require a bearer token (401 without one)", () => {
 describe("role enforcement", () => {
   it.each(ADMIN_ROUTES)("%s %s returns 403 for an operator token", async (method, path) => {
     const res = await call(method, path, bearer(tokenFor("ops", "operator")));
+    expect(res.status).toBe(403);
+  });
+
+  it.each(OPERATOR_ROUTES)("%s %s returns 403 for a viewer token", async (method, path) => {
+    const res = await call(method, path, bearer(tokenFor("reader", "viewer")));
     expect(res.status).toBe(403);
   });
 
@@ -97,6 +112,15 @@ describe("role enforcement", () => {
     expect(res.status).toBe(200);
   });
 
+  it("lets an operator token reach operator routes", async () => {
+    const res = await call("GET", "/credentials/deduplicate/stats", bearer(tokenFor("ops", "operator")));
+    expect(res.status).toBe(200);
+  });
+
+  it("lets an admin token reach operator routes", async () => {
+    const res = await call("GET", "/credentials/deduplicate/stats", bearer(tokenFor("ops", "admin")));
+    expect(res.status).toBe(200);
+  });
 });
 
 describe("management gate fails closed and leaves public routes alone", () => {

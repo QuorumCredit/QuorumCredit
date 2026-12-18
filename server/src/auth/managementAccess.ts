@@ -30,6 +30,16 @@ export function requiredManagementRole(
   // for every method and every path, including paths that do not exist yet.
   if (pathname === "/auth" || pathname.startsWith("/auth/")) return "admin";
 
+  if (pathname === "/admin" || pathname.startsWith("/admin/")) return "operator";
+
+  if (pathname === "/credentials/deduplicate" || pathname.startsWith("/credentials/deduplicate/")) {
+    return "operator";
+  }
+
+  if (method === "POST" && pathname === "/credentials/archive/sweep") return "operator";
+
+  if (method === "POST" && pathname === "/batch-verification/cancel") return "operator";
+
   return null;
 }
 
