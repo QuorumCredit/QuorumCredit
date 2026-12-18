@@ -566,7 +566,7 @@ mod tests {
         let record = ConcordanceRecord {
             attestor_a: attestor_a.clone(),
             attestor_b: attestor_b.clone(),
-            concordance_score: COLLUSION_THRESHOLD + 0.05,
+            concordance_score: COLLUSION_THRESHOLD + 500,
             observation_count: 10,
             last_updated: env.ledger().timestamp(),
         };
@@ -584,7 +584,7 @@ mod tests {
             attestor_b.clone(),
             timestamp,
         );
-        let alert: Option<(f32, u32)> = env.storage().persistent().get(&alert_key);
+        let alert: Option<(u32, u32)> = env.storage().persistent().get(&alert_key);
         assert!(alert.is_some());
         let (score, _ledger) = alert.unwrap();
         assert!(score >= COLLUSION_THRESHOLD);

@@ -1208,8 +1208,9 @@ pub fn repay_cross_chain_atomic(
 fn is_registered_bridge_chain(env: &Env, chain_id: u32) -> bool {
     env.storage()
         .persistent()
-        .get(&DataKey::BridgeChain(chain_id))
-        .is_some()
+        .get::<_, Vec<crate::types::BridgeRecord>>(&DataKey::Bridges)
+        .map(|bridges| bridges.iter().any(|b| b.chain_id == chain_id && b.active))
+        .unwrap_or(false)
 }
 
 fn repay_cross_chain_atomic_inner(

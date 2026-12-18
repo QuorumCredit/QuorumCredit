@@ -35,5 +35,3 @@ vouch_zero_stake_test.rs
 voucher_balance_check_test.rs
 withdrawal_queue_test.rs
 zk_confidential_test.rs
-sbt_insurance_test.rs
-sbt_marketplace_test.rs

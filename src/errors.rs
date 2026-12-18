@@ -946,4 +946,10 @@ EmergencyBypassNotAuthorised = 131,
     QuoteNotFound = 293,
     FlashLoanCallbackNotAllowlisted = 294,
     FlashLoanCooldownActive = 295,
+    // Restored: still referenced by contract code.
+    BorrowerHasActiveLoan = 22,
+    BorrowerImmune = 67,
+    GradualUnstakeNotFound = 135,
+    GradualUnstakeAlreadyActive = 136,
+    GradualUnstakeNotDue = 137,
 }

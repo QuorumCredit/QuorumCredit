@@ -66,7 +66,6 @@ pub struct ForensicHistory {
     pub created_at: u64,
     pub last_checked_at: u64,
 }
-=======
 
 /// Create versioned metadata for a credential
 pub fn create_versioned_metadata(

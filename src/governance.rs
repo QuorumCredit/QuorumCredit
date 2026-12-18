@@ -1911,25 +1911,28 @@ fn get_verified_vote_stake(env: &Env, voter: &Address) -> Result<i128, ContractE
     let mut weight: i128 = 0;
 
     // Own stake across all borrowers the voter has vouched for.
-    let vouch_keys: Vec<DataKey> = env
+    let borrowers: Vec<Address> = env
         .storage()
-        .instance()
-        .get(&DataKey::VoterVouchIndex(voter.clone()))
+        .persistent()
+        .get(&DataKey::VoucherHistory(voter.clone()))
         .unwrap_or(Vec::new(env));
 
-    for key in vouch_keys.iter() {
-        if let DataKey::Vouches(borrower) = key {
-            let vouches: Vec<VouchRecord> = env
-                .storage()
-                .persistent()
-                .get(&DataKey::Vouches(borrower))
-                .unwrap_or(Vec::new(env));
-            for v in vouches.iter() {
-                if v.voucher == *voter {
-                    weight = weight
-                        .checked_add(v.stake)
-                        .ok_or(ContractError::ArithmeticError)?;
-                }
+    let mut seen: Vec<Address> = Vec::new(env);
+    for borrower in borrowers.iter() {
+        if seen.contains(&borrower) {
+            continue;
+        }
+        seen.push_back(borrower.clone());
+        let vouches: Vec<VouchRecord> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Vouches(borrower))
+            .unwrap_or(Vec::new(env));
+        for v in vouches.iter() {
+            if v.voucher == *voter {
+                weight = weight
+                    .checked_add(v.stake)
+                    .ok_or(ContractError::ArithmeticError)?;
             }
         }
     }
