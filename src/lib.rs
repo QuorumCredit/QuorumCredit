@@ -137,6 +137,8 @@ mod community_treasury_overflow_test;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod flash_loan;
+#[cfg(test)]
 mod fuzz_stake_testing;
 #[cfg(test)]
 mod circuit_breaker_insurance_integration_test;
@@ -144,6 +146,8 @@ mod circuit_breaker_insurance_integration_test;
 mod rbac_enforcement_test;
 #[cfg(test)]
 mod admin_empty_signer_test;
+#[cfg(test)]
+mod admin_compensation_test;
 #[cfg(test)]
 mod cooldown_bypass_expiry_test;
 #[cfg(test)]
@@ -291,6 +295,8 @@ mod credential_rate_limit_test;
 
 #[cfg(test)]
 mod issue_2140_2141_2142_2143_test;
+#[cfg(test)]
+mod rate_limit_and_batch_test;
 
 pub use errors::ContractError;
 pub use types::*;

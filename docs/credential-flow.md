@@ -6,7 +6,6 @@ it to a third party offline, and which HTTP calls each step performs.
 
 It complements:
 
-- [`docs/credential-policy-guide.md`](credential-policy-guide.md) — capability tiers and thresholds
 - [`docs/CREDENTIAL_METADATA_ENCRYPTION.md`](CREDENTIAL_METADATA_ENCRYPTION.md) — metadata encryption
 - [`docs/credential-privacy-policy.md`](credential-privacy-policy.md) — privacy helpers
 

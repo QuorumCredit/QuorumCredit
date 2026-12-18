@@ -1,0 +1,30 @@
+name: Script Tests
+
+# Runs the Python test files under scripts/ (test_*.py). They were not run by
+# any workflow before, so regressions in the helper scripts went unnoticed.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest-scripts:
+    name: pytest scripts/
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        run: python -m pip install "pytest==9.2.0" "stellar-sdk==17.0.2"
+
+      - name: Run script tests
+        # Run from the repo root so `scripts.` and `tools.` imports resolve.
+        run: python -m pytest scripts/ -v

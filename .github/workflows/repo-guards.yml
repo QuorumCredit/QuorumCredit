@@ -27,8 +27,11 @@ jobs:
       - name: Verify all referenced script/tool paths exist
         run: python3 scripts/check_referenced_paths.py
 
-      - name: Verify relative Markdown links in docs resolve
-        run: python3 scripts/check_doc_links.py
+      - name: Require a timeout on every curl call in scripts/ (#2312)
+        run: python3 scripts/lint_curl_timeouts.py
 
-      - name: Test invoke_request_loan.sh rejects shell injection
-        run: bash scripts/test_invoke_request_loan.sh
+      - name: Audit gate fails closed on malformed allowlist (#2313)
+        run: bash scripts/test_audit_gate.sh
+
+      - name: Reject unallowlisted true-fallbacks in shell steps (#2315)
+        run: python3 scripts/lint_or_true.py

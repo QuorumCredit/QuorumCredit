@@ -555,11 +555,15 @@ const sendWebhookOverHttp: WebhookSender = createPinnedWebhookSender();
  * completion, default) should call in place of relying on third-party apps
  * polling for status.
  */
-export async function dispatchEventToSubscribers(event: string, data: unknown): Promise<void> {
+export async function dispatchEventToSubscribers(
+  event: string,
+  data: unknown,
+  sender: WebhookSender = sendWebhookOverHttp
+): Promise<void> {
   const subscribers = await webhookRegistry.getWebhooksForEvent(event);
   await Promise.all(
     subscribers.map((webhook) =>
-      webhookDeliveryService.deliver(webhook, event, data, sendWebhookOverHttp)
+      webhookDeliveryService.deliver(webhook, event, data, sender)
     )
   );
 }

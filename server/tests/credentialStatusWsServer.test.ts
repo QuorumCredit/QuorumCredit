@@ -101,6 +101,7 @@ describe("credential status socket ?token= deprecation (#2156)", () => {
     attachCredentialStatusWsServer({
       httpServer: server,
       authSecret: SECRET,
+      revocationStore: new LocalRevocationStore(),
       queryTokenSunsetDate: sunset,
     });
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", () => resolve()));
