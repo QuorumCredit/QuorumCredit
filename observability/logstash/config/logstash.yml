@@ -1,0 +1,4 @@
+# Logstash node settings. The API must listen on all container interfaces so the
+# healthcheck and the published port (bound to the host loopback) can reach it.
+http.host: "0.0.0.0"
+path.config: /usr/share/logstash/pipeline

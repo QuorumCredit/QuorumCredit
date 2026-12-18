@@ -199,3 +199,115 @@ fn test_default_max_vouchers_per_borrower_value() {
         );
     });
 }
+
+// ── Issue #2228: getter and enforcement must agree after every writer ─────────
+
+/// Assert that the getter (`get_max_vouchers_per_loan`), the canonical storage
+/// key read by enforcement (`DataKey::MaxVouchersPerBorrower`), and
+/// `Config.max_vouchers` all agree on `expected`.
+fn assert_max_vouchers_consistent(
+    env: &Env,
+    contract_id: &Address,
+    client: &QuorumCreditContractClient,
+    expected: u32,
+) {
+    let getter = client.get_max_vouchers_per_loan();
+    assert_eq!(
+        getter, expected,
+        "get_max_vouchers_per_loan should return the written value"
+    );
+
+    env.as_contract(contract_id, || {
+        let enforced: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::MaxVouchersPerBorrower)
+            .unwrap_or(DEFAULT_MAX_VOUCHERS_PER_BORROWER);
+        assert_eq!(
+            enforced, expected,
+            "DataKey::MaxVouchersPerBorrower (enforced by vouch.rs) must match the written value"
+        );
+
+        let config: crate::types::Config = env
+            .storage()
+            .instance()
+            .get(&DataKey::Config)
+            .expect("Config must be initialized");
+        assert_eq!(
+            config.max_vouchers, expected,
+            "Config.max_vouchers must not diverge from DataKey::MaxVouchersPerBorrower"
+        );
+    });
+}
+
+/// Verify that the value enforced by `validate_vouch` matches the getter by
+/// filling up to `expected` vouches and confirming the next one is rejected.
+fn assert_enforcement_matches(
+    env: &Env,
+    token_addr: &Address,
+    client: &QuorumCreditContractClient,
+    expected: u32,
+) {
+    let borrower = Address::generate(env);
+    let vouchers = create_vouchers(env, token_addr, (expected + 1) as usize, 2_000_000);
+
+    for i in 0..expected as usize {
+        client.vouch(
+            &vouchers.get(i as u32).unwrap(),
+            &borrower,
+            &1_000_000,
+            token_addr,
+            &None,
+        );
+    }
+
+    let extra = vouchers.get(expected).unwrap();
+    let result = client.try_vouch(&extra, &borrower, &1_000_000, token_addr, &None);
+    assert_eq!(
+        result,
+        Err(Ok(ContractError::MaxVouchersPerBorrowerExceeded)),
+        "Enforcement must reject the (max+1)-th vouch for max={}",
+        expected
+    );
+}
+
+#[test]
+fn test_set_max_vouchers_per_loan_keeps_keys_in_sync() {
+    let env = Env::default();
+    let (contract_id, token_addr, admin, _) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    let max: u32 = 4;
+    client.set_max_vouchers_per_loan(&admin_signers(&env, &admin), &max);
+
+    assert_max_vouchers_consistent(&env, &contract_id, &client, max);
+    assert_enforcement_matches(&env, &token_addr, &client, max);
+}
+
+#[test]
+fn test_admin_set_max_vouchers_per_borrower_keeps_keys_in_sync() {
+    let env = Env::default();
+    let (contract_id, token_addr, admin, _) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    let max: u32 = 5;
+    client.set_max_vouchers_per_borrower(&admin_signers(&env, &admin), &max);
+
+    assert_max_vouchers_consistent(&env, &contract_id, &client, max);
+    assert_enforcement_matches(&env, &token_addr, &client, max);
+}
+
+#[test]
+fn test_governance_max_vouchers_action_keeps_keys_in_sync() {
+    let env = Env::default();
+    let (contract_id, token_addr, admin, _) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    let max: u32 = 6;
+    let action = crate::types::GovernanceAction::SetMaxVouchersPerBorrower(max);
+    client.propose_governance_action(&admin_signers(&env, &admin), &action);
+    client.execute_governance_action(&admin_signers(&env, &admin), &0);
+
+    assert_max_vouchers_consistent(&env, &contract_id, &client, max);
+    assert_enforcement_matches(&env, &token_addr, &client, max);
+}

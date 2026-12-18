@@ -281,10 +281,11 @@ pub fn claim_anniversary_bonus(
 /// Apply the loyalty interest discount to a given base rate.
 ///
 /// Returns the adjusted rate in basis points, floored at 0.
+/// Called from the loan interest path so a loyal borrower's effective rate is lower.
 ///
 /// # Example
 /// Base rate = 500 bps, Silver discount = 50 bps → effective rate = 450 bps.
-pub fn apply_loyalty_interest_discount(env: &Env, user: &Address, base_rate_bps: i128) -> i128 {
+pub(crate) fn apply_loyalty_interest_discount(env: &Env, user: &Address, base_rate_bps: i128) -> i128 {
     let record = load_loyalty_record(env, user);
     let benefits = benefits_for_tier(record.tier);
     (base_rate_bps - benefits.interest_rate_discount_bps).max(0)
@@ -293,10 +294,11 @@ pub fn apply_loyalty_interest_discount(env: &Env, user: &Address, base_rate_bps:
 /// Apply the loyalty fee waiver to a given fee amount.
 ///
 /// Returns the effective fee in stroops after the waiver.
+/// Called from the loan fee path so a loyal borrower pays a reduced fee.
 ///
 /// # Example
 /// Fee = 1000 stroops, Gold waiver = 100% (10000 bps) → effective fee = 0.
-pub fn apply_loyalty_fee_waiver(env: &Env, user: &Address, fee_stroops: i128) -> i128 {
+pub(crate) fn apply_loyalty_fee_waiver(env: &Env, user: &Address, fee_stroops: i128) -> i128 {
     let record = load_loyalty_record(env, user);
     let benefits = benefits_for_tier(record.tier);
     let waiver = fee_stroops * benefits.fee_waiver_bps as i128 / 10_000;
@@ -306,9 +308,73 @@ pub fn apply_loyalty_fee_waiver(env: &Env, user: &Address, fee_stroops: i128) ->
 /// Apply the loyalty minimum-stake discount to a given minimum stake.
 ///
 /// Returns the effective minimum stake in stroops.
-pub fn apply_loyalty_min_stake_discount(env: &Env, user: &Address, min_stake: i128) -> i128 {
+/// Called from the vouch/stake path so a loyal borrower's required stake is lower.
+pub(crate) fn apply_loyalty_min_stake_discount(env: &Env, user: &Address, min_stake: i128) -> i128 {
     let record = load_loyalty_record(env, user);
     let benefits = benefits_for_tier(record.tier);
     let discount = min_stake * benefits.min_stake_discount_bps as i128 / 10_000;
     (min_stake - discount).max(1) // Never reduce below 1 stroop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    fn set_tier(env: &Env, user: &Address, tier: LoyaltyTier) {
+        let record = LoyaltyRecord {
+            user: user.clone(),
+            tier,
+            repayment_count: match tier {
+                LoyaltyTier::Bronze => 0,
+                LoyaltyTier::Silver => LOYALTY_SILVER_THRESHOLD,
+                LoyaltyTier::Gold => LOYALTY_GOLD_THRESHOLD,
+            },
+            member_since: env.ledger().timestamp(),
+            last_tier_upgrade_at: 0,
+            last_anniversary_bonus_at: 0,
+            total_benefits_earned: 0,
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::LoyaltyRecord(user.clone()), &record);
+    }
+
+    #[test]
+    fn test_loyal_borrower_effective_rate_is_lower() {
+        let env = Env::default();
+        let bronze_user = Address::generate(&env);
+        let gold_user = Address::generate(&env);
+
+        set_tier(&env, &bronze_user, LoyaltyTier::Bronze);
+        set_tier(&env, &gold_user, LoyaltyTier::Gold);
+
+        let base_rate = 500i128;
+        let bronze_rate = apply_loyalty_interest_discount(&env, &bronze_user, base_rate);
+        let gold_rate = apply_loyalty_interest_discount(&env, &gold_user, base_rate);
+
+        assert_eq!(bronze_rate, base_rate);
+        assert!(gold_rate < bronze_rate);
+        assert_eq!(gold_rate, base_rate - loyalty_gold_benefits().interest_rate_discount_bps);
+    }
+
+    #[test]
+    fn test_loyalty_fee_waiver_and_min_stake_discount_applied() {
+        let env = Env::default();
+        let bronze_user = Address::generate(&env);
+        let gold_user = Address::generate(&env);
+
+        set_tier(&env, &bronze_user, LoyaltyTier::Bronze);
+        set_tier(&env, &gold_user, LoyaltyTier::Gold);
+
+        let fee = 1_000i128;
+        assert_eq!(apply_loyalty_fee_waiver(&env, &bronze_user, fee), fee);
+        assert_eq!(apply_loyalty_fee_waiver(&env, &gold_user, fee), 0);
+
+        let min_stake = 1_000i128;
+        let bronze_stake = apply_loyalty_min_stake_discount(&env, &bronze_user, min_stake);
+        let gold_stake = apply_loyalty_min_stake_discount(&env, &gold_user, min_stake);
+        assert_eq!(bronze_stake, min_stake);
+        assert!(gold_stake < bronze_stake);
+    }
 }

@@ -410,6 +410,51 @@ pub fn get_credit_score(env: Env, borrower: Address) -> Option<CreditScore> {
         .get(&DataKey::CreditScore(borrower))
 }
 
+/// Issue #2241: External credit score integration.
+///
+/// External credit scores are an optional, admin-supplied override that an
+/// off-chain oracle may publish for a borrower. They are stored under
+/// `DataKey::ExternalCreditScore(borrower)` and are **never** read by the
+/// on-chain scoring path (`calculate_credit_score` / `get_credit_score`):
+/// the on-chain `CreditScore` remains the single source of truth for tier
+/// rewards and loan terms. Integrators that want to consume an external
+/// score must call `get_external_credit_score` explicitly and decide their
+/// own precedence rules.
+///
+/// Admin-gated setter for a borrower's external credit score.
+pub fn set_external_credit_score(
+    env: Env,
+    admin_signers: Vec<Address>,
+    borrower: Address,
+    score: u32,
+) -> Result<(), ContractError> {
+    crate::helpers::require_admin_approval(&env, &admin_signers);
+
+    if score > 1000 {
+        return Err(ContractError::InvalidCreditConfig);
+    }
+
+    env.storage()
+        .persistent()
+        .set(&DataKey::ExternalCreditScore(borrower.clone()), &score);
+
+    env.events().publish(
+        (symbol_short!("credit"), symbol_short!("extscore")),
+        (borrower, score),
+    );
+
+    Ok(())
+}
+
+/// Issue #2241: Read a borrower's externally supplied credit score, if any.
+/// Returns `None` when no external score has been published; callers should
+/// fall back to the on-chain `get_credit_score` value.
+pub fn get_external_credit_score(env: Env, borrower: Address) -> Option<u32> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ExternalCreditScore(borrower))
+}
+
 /// Get tier rewards for a given credit tier.
 pub fn get_tier_rewards(env: Env, tier: CreditTier) -> TierRewards {
     let config = get_credit_score_config(&env);
@@ -420,6 +465,15 @@ pub fn get_tier_rewards(env: Env, tier: CreditTier) -> TierRewards {
         CreditTier::VeryGood => config.very_good_rewards,
         CreditTier::Excellent => config.excellent_rewards,
     }
+}
+
+/// Get tier rewards for a given credit tier, rejecting unsupported tiers.
+pub fn get_tier_rewards_checked(
+    env: Env,
+    tier: CreditTier,
+) -> Result<TierRewards, ContractError> {
+    validate_credit_tier(&tier)?;
+    Ok(get_tier_rewards(env, tier))
 }
 
 /// Set credit score configuration.
@@ -577,7 +631,7 @@ pub fn apply_reputation_decay(env: &Env, borrower: &Address) -> Result<(), Contr
 
     let mut credit_score = match get_credit_score(env.clone(), borrower.clone()) {
         Some(score) => score,
-        None => return Ok(()), // No score to decay
+        None => return Err(ContractError::CreditScoreNotFound),
     };
 
     let now = env.ledger().timestamp();
@@ -647,4 +701,71 @@ pub fn apply_reputation_decay_batch(
         }
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    #[test]
+    fn missing_credit_score_returns_specific_error() {
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+
+        assert_eq!(
+            get_credit_score_required(&env, &borrower),
+            Err(ContractError::CreditScoreNotFound)
+        );
+    }
+
+    #[test]
+    fn set_credit_tier_requires_existing_score() {
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+
+        assert_eq!(
+            set_credit_tier(&env, &borrower, CreditTier::Good),
+            Err(ContractError::CreditScoreNotFound)
+        );
+    }
+
+    #[test]
+    fn set_credit_tier_updates_existing_score() {
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+
+        let score = CreditScore {
+            score: 600,
+            tier: CreditTier::Good,
+            last_updated: 0,
+            last_decay_timestamp: 0,
+            total_loans: 0,
+            successful_repayments: 0,
+            defaults: 0,
+            total_borrowed: 0,
+            total_repaid: 0,
+            account_age: 0,
+            voucher_count: 0,
+            avg_repayment_time: 0,
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::CreditScore(borrower.clone()), &score);
+
+        set_credit_tier(&env, &borrower, CreditTier::Excellent).unwrap();
+        let updated = get_credit_score_required(&env, &borrower).unwrap();
+        assert_eq!(updated.tier, CreditTier::Excellent);
+    }
+
+    #[test]
+    fn decay_on_missing_score_returns_specific_error() {
+        let env = Env::default();
+        let borrower = Address::generate(&env);
+
+        assert_eq!(
+            apply_reputation_decay(&env, &borrower),
+            Err(ContractError::CreditScoreNotFound)
+        );
+    }
 }

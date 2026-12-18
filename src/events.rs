@@ -7,6 +7,43 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+/// Topic emitted when a confidential vouch commitment is revealed.
+pub const TOPIC_VOUCH_COMMITMENT_REVEALED: &str = "vouch_commitment_revealed";
+
+/// Topic emitted when a confidential loan commitment is revealed.
+pub const TOPIC_LOAN_COMMITMENT_REVEALED: &str = "loan_commitment_revealed";
+
+/// Builds the payload for a commitment reveal event.
+///
+/// The payload is a compact JSON object with the `voucher`, `borrower`, and
+/// `revealed` fields so indexers and dashboards can decode it uniformly for
+/// both vouch and loan commitment reveals.
+pub fn commitment_reveal_payload(voucher: &str, borrower: &str, revealed: bool) -> String {
+    format!(
+        "{{\"voucher\":\"{}\",\"borrower\":\"{}\",\"revealed\":{}}}",
+        escape_json(voucher),
+        escape_json(borrower),
+        revealed
+    )
+}
+
+/// Escapes a string for safe inclusion in a JSON string literal.
+fn escape_json(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// A single immutable record of an API operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
@@ -186,6 +223,30 @@ impl EventStore {
     }
 }
 
+/// Stream name used for attestor collusion alert events.
+pub const COLLUSION_ALERT_STREAM: &str = "attestor/collusion";
+
+/// Operation name used for attestor collusion alert events.
+pub const COLLUSION_ALERT_OPERATION: &str = "collusion_alert";
+
+/// Appends a collusion alert event to the audit trail.
+///
+/// Called alongside the on-chain `CollusionAlert` storage write whenever the
+/// attestor monitor detects a concordance spike, so the alert is observable
+/// both in storage and in the event log.
+pub fn record_collusion_alert(
+    store: &EventStore,
+    attestor: &str,
+    concordance: u64,
+    threshold: u64,
+) -> Event {
+    let payload = format!(
+        "{{\"attestor\":\"{}\",\"concordance\":{},\"threshold\":{}}}",
+        attestor, concordance, threshold
+    );
+    store.append(COLLUSION_ALERT_STREAM, COLLUSION_ALERT_OPERATION, payload)
+}
+
 /// Returns the current Unix timestamp in seconds.
 fn now_secs() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -239,5 +300,15 @@ mod tests {
             acc + event.payload.parse::<u64>().unwrap()
         });
         assert_eq!(total, 3);
+    }
+
+    #[test]
+    fn collusion_alert_emits_event() {
+        let store = EventStore::new();
+        let event = record_collusion_alert(&store, "attestor-1", 95, 80);
+        assert_eq!(event.stream, COLLUSION_ALERT_STREAM);
+        assert_eq!(event.operation, COLLUSION_ALERT_OPERATION);
+        assert!(event.payload.contains("\"concordance\":95"));
+        assert_eq!(store.len(), 1);
     }
 }

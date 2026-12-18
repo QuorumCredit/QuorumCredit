@@ -20,6 +20,7 @@ pub mod audit_trail_compression;
 pub mod credential_batch;
 pub mod credential_rate_limit;
 pub mod credential_tamper_detection;
+pub mod quorum_slice_failover;
 pub mod credit_score;
 pub mod detection;
 pub mod cross_chain;
@@ -137,6 +138,8 @@ mod community_treasury_overflow_test;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod flash_loan;
+#[cfg(test)]
 mod fuzz_stake_testing;
 #[cfg(test)]
 mod circuit_breaker_insurance_integration_test;
@@ -144,6 +147,8 @@ mod circuit_breaker_insurance_integration_test;
 mod rbac_enforcement_test;
 #[cfg(test)]
 mod admin_empty_signer_test;
+#[cfg(test)]
+mod admin_compensation_test;
 #[cfg(test)]
 mod cooldown_bypass_expiry_test;
 #[cfg(test)]
@@ -291,6 +296,11 @@ mod credential_rate_limit_test;
 
 #[cfg(test)]
 mod issue_2140_2141_2142_2143_test;
+#[cfg(test)]
+mod rate_limit_and_batch_test;
+
+#[cfg(test)]
+mod issue_2253_2256_abi_test;
 
 pub use errors::ContractError;
 pub use types::*;
@@ -625,6 +635,11 @@ impl QuorumCreditContract {
         zk_snarks::reveal_commitment_bytes(&env, &commitment, amount, &blinding)?;
 
         env.storage().persistent().set(&revealed_key, &true);
+
+        env.events().publish(
+            (symbol_short!("reveal"), symbol_short!("vouch")),
+            (voucher.clone(), borrower.clone(), true),
+        );
         Ok(())
     }
 
@@ -797,6 +812,11 @@ impl QuorumCreditContract {
         zk_snarks::reveal_commitment_bytes(&env, &commitment, amount, &blinding)?;
 
         env.storage().persistent().set(&revealed_key, &true);
+
+        env.events().publish(
+            (symbol_short!("reveal"), symbol_short!("loan")),
+            (borrower.clone(), true),
+        );
         Ok(())
     }
 
@@ -1221,6 +1241,12 @@ impl QuorumCreditContract {
 
     pub fn vouch_exists(env: Env, voucher: Address, borrower: Address) -> bool {
         vouch::vouch_exists(env, voucher, borrower)
+    }
+
+    /// Estimate the cost of a sybil attack against `borrower`, using the cached
+    /// value when it is still fresh.
+    pub fn estimate_sybil_attack_cost(env: Env, borrower: Address) -> i128 {
+        vouch::estimate_sybil_attack_cost(env, borrower)
     }
 
     pub fn get_reputation(env: Env, borrower: Address) -> u32 {
@@ -3079,9 +3105,7 @@ impl QuorumCreditContract {
         bridge::set_token_liquidity_tier(env, admin_signers, token_addr, tier)
     }
 
-    pub fn make_periodic_payment(env: Env, borrower: Address, loan_id: u64, payment: i128) -> Result<(), ContractError> {
-        crate::make_periodic_payment(env, borrower, loan_id, payment)
-    }
+
 
     // ── Issue #883: Loan Term Extension ─────────────────────────────────────
 
@@ -4191,6 +4215,43 @@ mod lib_tests {
         let admin_signers = single_admin_signers(&env, &admin);
         client.set_max_vouchers_per_loan(&admin_signers, &5);
         assert_eq!(client.get_max_vouchers_per_loan(), 5);
+    }
+
+    /// Issue #2228: `DataKey::MaxVouchersPerBorrower` is the single source of
+    /// truth; `Config.max_vouchers` must be derived from it so the getter and
+    /// enforcement always agree after every writer.
+    #[test]
+    fn test_max_vouchers_getter_and_enforcement_agree() {
+        let env = Env::default();
+        let (contract_id, token_addr, admin, borrower, _) = setup(&env);
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let token_admin = StellarAssetClient::new(&env, &token_addr);
+        let admin_signers = single_admin_signers(&env, &admin);
+
+        // Writer 1: the dedicated setter.
+        client.set_max_vouchers_per_loan(&admin_signers, &1);
+        assert_eq!(client.get_max_vouchers_per_loan(), 1);
+
+        // Enforcement must use the same value: the second vouch is rejected.
+        let v1 = Address::generate(&env);
+        token_admin.mint(&v1, &1_000_000);
+        client.vouch(&v1, &borrower, &1_000_000, &token_addr, &None);
+
+        let v2 = Address::generate(&env);
+        token_admin.mint(&v2, &1_000_000);
+        assert!(client
+            .try_vouch(&v2, &borrower, &1_000_000, &token_addr, &None)
+            .is_err());
+
+        // The canonical key and the derived Config field must match.
+        let stored: u32 = env
+            .as_contract(&contract_id, || {
+                env.storage()
+                    .persistent()
+                    .get(&DataKey::MaxVouchersPerBorrower)
+                    .unwrap_or(DEFAULT_MAX_VOUCHERS)
+            });
+        assert_eq!(stored, client.get_max_vouchers_per_loan());
     }
 
     #[test]
@@ -5522,175 +5583,65 @@ impl QuorumCreditContract {
         audit_trail_compression::compress_audit_trail(&env, &credential_id, older_than_timestamp)
     }
 
-    // ── Issue #2246: Credit-Tier Reward Functions ─────────────────────────────
+    // ─────────────────────────────────────────────────────────────────────────
+    // Issue #2239: Contract versioning and rollback snapshots
+    // ─────────────────────────────────────────────────────────────────────────
 
-    /// Issue #2246: Apply the credit-tier reward to a borrower's maximum loan
-    /// amount. Higher tiers receive a larger max-loan allowance as configured
-    /// in the credit score module.
-    pub fn apply_tier_rewards_to_max_loan(
-        env: Env,
-        borrower: Address,
-        base_max_loan: i128,
-    ) -> i128 {
-        credit_score::apply_tier_rewards_to_max_loan(&env, &borrower, base_max_loan)
+    /// Issue #2239: Read the current on-chain contract version record.
+    pub fn get_contract_version(env: Env) -> Option<ContractVersion> {
+        env.storage().instance().get(&DataKey::ContractVersion)
     }
 
-    /// Issue #2246: Apply the credit-tier reward to a borrower's loan duration.
-    /// Higher tiers receive a longer maximum duration as configured in the
-    /// credit score module.
-    pub fn apply_tier_rewards_to_duration(
-        env: Env,
-        borrower: Address,
-        base_duration: u64,
-    ) -> u64 {
-        credit_score::apply_tier_rewards_to_duration(&env, &borrower, base_duration)
+    /// Issue #2239: Read the full contract version history.
+    pub fn get_contract_version_history(env: Env) -> Vec<ContractVersion> {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistory)
+            .unwrap_or(Vec::new(&env))
     }
 
-    /// Issue #2246: Apply the credit-tier reward to a borrower's fee.
-    /// Higher tiers receive a reduced fee as configured in the credit score
-    /// module.
-    pub fn apply_tier_rewards_to_fee(
-        env: Env,
-        borrower: Address,
-        base_fee: i128,
-    ) -> i128 {
-        credit_score::apply_tier_rewards_to_fee(&env, &borrower, base_fee)
+    /// Issue #2239: Number of recorded contract versions.
+    pub fn get_contract_version_history_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ContractVersionHistoryCount)
+            .unwrap_or(0)
     }
 
-    // ── Issue #2247: Multi-Token Eligibility and Bridge Validation ────────────
-
-    /// Issue #2247: Whether `borrower` is eligible for a multi-token loan across
-    /// the supplied tokens. Matches the single-token eligibility result when
-    /// only one token is supplied.
-    pub fn is_eligible_multi_token(
-        env: Env,
-        borrower: Address,
-        tokens: Vec<Address>,
-    ) -> bool {
-        vouch::is_eligible_multi_token(&env, &borrower, &tokens)
+    /// Issue #2239: Read the most recent admin-only rollback snapshot.
+    pub fn get_rollback_snapshot(env: Env) -> Option<RollbackSnapshot> {
+        env.storage().instance().get(&DataKey::RollbackSnapshot)
     }
+}
 
-    /// Issue #2247: Total stake vouched for `borrower` across all tokens.
-    pub fn total_vouched_all_tokens(env: Env, borrower: Address) -> i128 {
-        vouch::total_vouched_all_tokens(&env, &borrower)
+/// Issue #2228: Single source of truth for `max_vouchers_per_loan`.
+///
+/// `DataKey::MaxVouchersPerBorrower` is canonical; `Config.max_vouchers` is
+/// derived from it. Every writer (admin, governance, setter) must go through
+/// `set_max_vouchers_internal` so the getter and enforcement never diverge.
+pub fn set_max_vouchers_internal(env: &Env, value: u32) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::MaxVouchersPerBorrower, &value);
+
+    if let Some(mut cfg) = env.storage().instance().get::<DataKey, Config>(&DataKey::Config) {
+        cfg.max_vouchers = value;
+        env.storage().instance().set(&DataKey::Config, &cfg);
     }
+}
 
-    /// Issue #2247: Admin: mark a bridged vouch as validated (or revoke the
-    /// validation flag). Requires admin approval.
-    pub fn set_bridge_validated(
-        env: Env,
-        admin_signers: Vec<Address>,
-        voucher: Address,
-        borrower: Address,
-        validated: bool,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        vouch::set_bridge_validated(&env, &voucher, &borrower, validated)
-    }
-
-    /// Issue #2247: Whether a bridged vouch has been validated by an operator.
-    pub fn is_bridge_validated(env: Env, voucher: Address, borrower: Address) -> bool {
-        vouch::is_bridge_validated(&env, &voucher, &borrower)
-    }
-
-    // ── Issue #2248: Admin Configuration Setters ──────────────────────────────
-
-    /// Issue #2248: Set the dynamic slash threshold (bps). Requires admin
-    /// approval. Bounds are validated by the admin module.
-    pub fn set_dynamic_slash_threshold(
-        env: Env,
-        admin_signers: Vec<Address>,
-        threshold_bps: u32,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        admin::set_dynamic_slash_threshold(env, threshold_bps)
-    }
-
-    /// Issue #2248: Enable or disable loan-size-based slashing. Requires admin
-    /// approval.
-    pub fn set_loan_size_slash_enabled(
-        env: Env,
-        admin_signers: Vec<Address>,
-        enabled: bool,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        admin::set_loan_size_slash_enabled(env, enabled)
-    }
-
-    /// Issue #2248: Set the maximum loan-size slash in bps. Requires admin
-    /// approval. Bounds are validated by the admin module.
-    pub fn set_loan_size_slash_max_bps(
-        env: Env,
-        admin_signers: Vec<Address>,
-        max_bps: u32,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        admin::set_loan_size_slash_max_bps(env, max_bps)
-    }
-
-    /// Issue #2248: Set the prepayment penalty in bps. Requires admin approval.
-    /// Bounds are validated by the admin module.
-    pub fn set_prepayment_penalty_bps(
-        env: Env,
-        admin_signers: Vec<Address>,
-        penalty_bps: u32,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        admin::set_prepayment_penalty_bps(env, penalty_bps)
-    }
-
-    /// Issue #2248: Set the admin compensation in bps. Requires admin approval.
-    /// Bounds are validated by the admin module.
-    pub fn set_admin_compensation_bps(
-        env: Env,
-        admin_signers: Vec<Address>,
-        compensation_bps: u32,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        admin::set_admin_compensation_bps(env, compensation_bps)
-    }
-
-    /// Issue #2248: Fund the admin compensation pool. Requires admin approval.
-    pub fn fund_admin_compensation(
-        env: Env,
-        admin_signers: Vec<Address>,
-        amount: i128,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        admin::fund_admin_compensation(env, amount)
-    }
-
-    /// Issue #2248: Set the rate limit configuration. Requires admin approval.
-    pub fn set_rate_limit_config(
-        env: Env,
-        admin_signers: Vec<Address>,
-        config: RateLimitConfig,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        admin::set_rate_limit_config(env, config)
-    }
-
-    /// Issue #2248: Set the permissions for a role. Requires admin approval.
-    pub fn set_role_permissions(
-        env: Env,
-        admin_signers: Vec<Address>,
-        role: rbac::Role,
-        permissions: Vec<rbac::Permission>,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        admin::set_role_permissions(env, role, permissions)
-    }
-
-    /// Issue #2248: Set the multi-tier approval thresholds. Requires admin
-    /// approval.
-    pub fn set_multi_tier_thresholds(
-        env: Env,
-        admin_signers: Vec<Address>,
-        thresholds: Vec<MultiTierThreshold>,
-    ) -> Result<(), ContractError> {
-        helpers::require_admin_approval(&env, &admin_signers);
-        admin::set_multi_tier_thresholds(env, thresholds)
-    }
+/// Issue #2228: Canonical read of `max_vouchers_per_loan`.
+pub fn get_max_vouchers_internal(env: &Env) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MaxVouchersPerBorrower)
+        .unwrap_or_else(|| {
+            env.storage()
+                .instance()
+                .get::<DataKey, Config>(&DataKey::Config)
+                .map(|c| c.max_vouchers)
+                .unwrap_or(DEFAULT_MAX_VOUCHERS)
+        })
 }
 
 // Issue #2008: property-based and invariant test files were never compiled, so
@@ -5701,3 +5652,6 @@ mod property_based_test;
 mod property_based_invariants_test;
 #[cfg(test)]
 mod invariants_test;
+
+#[cfg(test)]
+mod issue_2237_2238_2239_test;
