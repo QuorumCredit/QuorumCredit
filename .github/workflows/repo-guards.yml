@@ -26,3 +26,12 @@ jobs:
 
       - name: Verify all referenced script/tool paths exist
         run: python3 scripts/check_referenced_paths.py
+
+      - name: Install compose lint dependencies
+        run: python3 -m pip install --quiet pyyaml==6.0.2
+
+      - name: Lint Docker Compose files for unsafe defaults
+        run: python3 scripts/lint_compose_security.py
+
+      - name: Run compose lint unit tests
+        run: python3 -m unittest discover -s scripts -p 'test_lint_compose_security.py'

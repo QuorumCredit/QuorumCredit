@@ -117,8 +117,7 @@ class RepositoryFilesTests(unittest.TestCase):
     """The compose files shipped in this repository must pass the lint."""
 
     def test_repository_compose_files_pass(self):
-        # TODO(#2323): add "server/docker-compose.yml" back once Redis requires auth.
-        for rel in ["docker-compose.observability.yml"]:
+        for rel in lint.COMPOSE_FILES:
             with self.subTest(file=rel):
                 path = Path(lint.REPO_ROOT) / rel
                 self.assertEqual(lint.lint_file(path), [])
