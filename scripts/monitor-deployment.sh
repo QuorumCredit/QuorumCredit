@@ -192,7 +192,10 @@ generate_report() {
   local environment=$2
   local duration=$3
 
-  local repo_root="$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]}")")")"
+  local script_path
+  script_path="$(realpath "${BASH_SOURCE[0]}")"
+  local repo_root
+  repo_root="$(dirname "$(dirname "$script_path")")"
   mkdir -p "$repo_root/deploy/reports"
 
   local report_file="$repo_root/deploy/reports/deployment-metrics-${component}.json"
