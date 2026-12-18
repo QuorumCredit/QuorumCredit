@@ -61,6 +61,22 @@ pub fn contract_error_meta(env: &Env, err: ContractError) -> (String, String) {
             String::from_str(env, "ActiveLoanExists"),
             String::from_str(env, "Borrower already has an active loan. Wait for repayment or default resolution."),
         ),
+        ContractError::NoEscrowFound => (
+            String::from_str(env, "NoEscrowFound"),
+            String::from_str(env, "No escrow record found for this borrower. Verify the borrower address."),
+        ),
+        ContractError::RollbackSnapshotNotFound => (
+            String::from_str(env, "RollbackSnapshotNotFound"),
+            String::from_str(env, "No rollback snapshot found for the requested deployment index."),
+        ),
+        ContractError::InsuranceNotLinked => (
+            String::from_str(env, "InsuranceNotLinked"),
+            String::from_str(env, "Insurance pool is not connected to this loan. Link insurance before claiming."),
+        ),
+        ContractError::InvalidBridgeChain => (
+            String::from_str(env, "InvalidBridgeChain"),
+            String::from_str(env, "The origin/destination chain combination is invalid. Verify the chain id."),
+        ),
         ContractError::StakeOverflow => (
             String::from_str(env, "StakeOverflow"),
             String::from_str(env, "Summing vouched stakes would overflow i128. Reduce stake amounts."),
@@ -269,6 +285,38 @@ pub fn contract_error_meta(env: &Env, err: ContractError) -> (String, String) {
             String::from_str(env, "ProposalAlreadyFinalized"),
             String::from_str(env, "Governance proposal has already been finalized."),
         ),
+        ContractError::ProposalAlreadyApproved => (
+            String::from_str(env, "ProposalAlreadyApproved"),
+            String::from_str(env, "Governance proposal has already been approved."),
+        ),
+        ContractError::InvalidGovernanceAction => (
+            String::from_str(env, "InvalidGovernanceAction"),
+            String::from_str(env, "Governance action is invalid or not supported."),
+        ),
+        ContractError::GradualUnstakeNotFound => (
+            String::from_str(env, "GradualUnstakeNotFound"),
+            String::from_str(env, "No gradual-unstake schedule found for this voucher/borrower pair."),
+        ),
+        ContractError::GradualUnstakeAlreadyActive => (
+            String::from_str(env, "GradualUnstakeAlreadyActive"),
+            String::from_str(env, "A gradual-unstake schedule is already active for this voucher/borrower pair."),
+        ),
+        ContractError::GradualUnstakeNotDue => (
+            String::from_str(env, "GradualUnstakeNotDue"),
+            String::from_str(env, "The next gradual-unstake instalment is not yet due."),
+        ),
+        ContractError::CreditScoreNotFound => (
+            String::from_str(env, "CreditScoreNotFound"),
+            String::from_str(env, "No credit score found for this borrower."),
+        ),
+        ContractError::InvalidCreditTier => (
+            String::from_str(env, "InvalidCreditTier"),
+            String::from_str(env, "Invalid credit score tier. Use a tier in the documented valid range."),
+        ),
+        ContractError::ReferralCodeNotFound => (
+            String::from_str(env, "ReferralCodeNotFound"),
+            String::from_str(env, "Referral code not found or does not correspond to any registered referrer."),
+        ),
         ContractError::InvalidThreshold => (
             String::from_str(env, "InvalidThreshold"),
             String::from_str(env, "Invalid credential multi-signature threshold. Must be > 0 and <= number of signers."),
@@ -428,7 +476,6 @@ pub enum ContractError {
     AlreadyInitialized = 19,
     VouchTooRecent = 20,
     VouchCooldownActive = 21,
-    BorrowerHasActiveLoan = 22,
     VoucherNotWhitelisted = 23,
     Blacklisted = 24,
     TimelockNotFound = 25,
@@ -479,7 +526,8 @@ pub enum ContractError {
     OracleUnauthorized = 54,
     /// Repayment retry limit has been exceeded (#669).
     MaxRetriesExceeded = 55,
-    /// No escrow record found for this borrower (#666/#667).
+    /// No escrow record found for this borrower (#666/#667). Returned by escrow
+    /// lookups when no record exists for the borrower.
     NoEscrowFound = 56,
     /// No slash record found for the given slash ID.
     SlashRecordNotFound = 149,
@@ -496,6 +544,7 @@ pub enum ContractError {
     /// Arithmetic overflow or underflow occurred.
     ArithmeticError = 62,
     /// No rollback snapshot found for the requested deployment index (#744).
+    /// Returned by rollback lookups when no snapshot exists for the index.
     RollbackSnapshotNotFound = 63,
     /// Admin address is not on the whitelist.
     AdminNotWhitelisted = 64,
@@ -503,8 +552,6 @@ pub enum ContractError {
     AdminBlacklisted = 65,
     /// Reentrancy detected — a guarded function was re-entered before the lock was released.
     Reentrancy = 66,
-    /// Borrower is immune from being slashed (e.g. repaid within grace period).
-    BorrowerImmune = 67,
     /// Target admin has already been revoked and cannot be revoked again.
     AdminAlreadyRevoked = 68,
     /// The target of revocation is not a current admin.
@@ -515,7 +562,8 @@ pub enum ContractError {
     BridgeAlreadyRegistered = 99,
     /// No Ed25519 verification key is configured for the origin chain.
     BridgeNotConfigured = 100,
-    /// The origin/destination chain combination is invalid.
+    /// The origin/destination chain combination is invalid. Returned by bridge
+    /// entry points when the supplied chain id is not valid.
     InvalidBridgeChain = 101,
     /// This origin-chain nonce has already been consumed.
     ReplayAttackDetected = 102,
@@ -602,19 +650,14 @@ EmergencyBypassNotAuthorised = 131,
     CollateralPoolActive = 133,
     /// Caller is not a member of the specified collateral pool.
     NotPoolMember = 134,
-    /// Gradual-unstake schedule not found for this voucher/borrower pair.
-    GradualUnstakeNotFound = 135,
-    /// A gradual-unstake schedule is already active for this pair.
-    GradualUnstakeAlreadyActive = 136,
-    /// The next instalment is not yet due.
-    GradualUnstakeNotDue = 137,
     /// Loan extension request already pending for this borrower.
     ExtensionAlreadyRequested = 138,
     /// Maximum number of extensions per loan has been reached.
     MaxExtensionsReached = 139,
     /// Caller does not have permission to view this loan (privacy restriction).
     LoanPrivacyRestricted = 140,
-    /// Insurance pool is not connected to this loan.
+    /// Insurance pool is not connected to this loan. Returned by insurance
+    /// claim paths when the loan has no linked insurance record.
     InsuranceNotLinked = 141,
     /// No relay verification key is configured for the source chain.
     RelayKeyNotConfigured = 154,

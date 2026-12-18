@@ -239,13 +239,7 @@ mod issue_2136_2137_2138_2139_tests {
         assert_eq!(result, Err(ContractError::NotImplemented));
     }
 
-    #[test]
-    fn claim_streamed_yield_returns_not_implemented() {
-        let (env, contract_id) = setup();
-        let caller = Address::generate(&env);
-        let result = env.as_contract(&contract_id, || {
-            crate::claim_streamed_yield(env.clone(), caller.clone(), 1)
-        });
-        assert_eq!(result, Err(ContractError::NotImplemented));
-    }
+    // Yield-streaming entrypoints and their storage keys (YieldCache, LruIndex,
+    // LruOldestLoanId, YieldStreamState, VoucherYieldClaim) were removed in
+    // #2242, so no stub tests remain for them.
 }

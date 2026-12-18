@@ -74,7 +74,8 @@ if [ -z "${DEPLOYER_SECRET_KEY:-}" ]; then
 fi
 
 if [[ "$DEPLOYER_SECRET_KEY" != S* ]]; then
-    echo "Error: DEPLOYER_SECRET_KEY must start with 'S' (got: ${DEPLOYER_SECRET_KEY:0:4}...)." >&2
+    # Do not echo any part of the value: CI logs are retained and shared.
+    echo "Error: DEPLOYER_SECRET_KEY failed the format check (expected a Stellar secret key starting with 'S')." >&2
     exit 1
 fi
 

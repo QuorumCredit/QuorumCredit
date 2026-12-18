@@ -102,6 +102,24 @@ fn test_get_referrer_by_code_unknown_returns_none() {
     assert!(looked_up.is_none(), "Unregistered code must return None");
 }
 
+// ── Test 3b: unknown code surfaces ReferralCodeNotFound ───────────────────────
+
+#[test]
+fn test_unknown_referral_code_returns_referral_code_not_found() {
+    let env = Env::default();
+    let (contract_id, _token_addr, _admin, _deployer) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+    // Use a dummy 32-byte hash that was never registered
+    let fake_code = soroban_sdk::BytesN::<32>::from_array(&env, &[0u8; 32]);
+    let result = client.try_get_referrer_by_code(&fake_code);
+    assert_eq!(
+        result,
+        Err(Ok(crate::ContractError::ReferralCodeNotFound)),
+        "Looking up an unregistered referral code must return ReferralCodeNotFound"
+    );
+}
+
 // ── Test 4: distribute_referral_reward pays out when reserve is sufficient ────
 
 #[test]

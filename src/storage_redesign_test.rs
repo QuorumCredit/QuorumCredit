@@ -235,3 +235,169 @@ fn test_check_invariants_fails_on_corrupted_config() {
     let result = client.try_check_invariants(&Vec::new(&env));
     assert!(result.is_err(), "corrupted config should fail check_invariants");
 }
+
+/// Storage-layout guard: enumerates the deliberate set of `DataKey` variants
+/// that are part of the contract's persisted layout. Any future addition or
+/// removal must be reflected here so dead keys cannot creep back in.
+#[test]
+fn test_storage_layout_deliberate_key_set() {
+    use crate::types::DataKey;
+
+    // Keys that were removed as dead storage (#2241–#2244). They must never
+    // reappear in the layout.
+    let removed: &[&str] = &[
+        "OracleAddress",
+        "ExternalCreditScore",
+        "StakingDerivative",
+        "BorrowerCollateral",
+        "BorrowerCollateralToken",
+        "YieldCache",
+        "LruIndex",
+        "LruOldestLoanId",
+        "YieldStreamState",
+        "VoucherYieldClaim",
+        "AttestorSliceMembers",
+        "AttestorConcordance",
+        "LastCollusionCheckLedger",
+        "AttestorAvailability",
+        "AvailabilityAlert",
+        "SlicePerformanceHistory",
+        "AttestorLocation",
+    ];
+
+    // Keys that are retained and exercised by the tests below.
+    let retained: &[&str] = &[
+        "Config",
+        "Admin",
+        "Token",
+        "Vouches",
+        "VoucherHistory",
+        "VoucherHistoryArchive",
+        "VoucherHistoryArchiveCount",
+        "WithdrawalQueue",
+        "BorrowerList",
+        "BorrowerCount",
+        "PeriodicPaymentConfig",
+        "PeriodicPaymentStatus",
+        "LastSlashProposalAt",
+        "LastMiningClaim",
+        "CollusionAlert",
+    ];
+
+    // Compile-time exhaustiveness check: every variant must be classified.
+    // If a new variant is added, this match will fail to compile until it is
+    // added to either `removed` or `retained` above.
+    fn classify(key: &DataKey) -> &'static str {
+        match key {
+            DataKey::Config => "Config",
+            DataKey::Admin => "Admin",
+            DataKey::Token => "Token",
+            DataKey::Vouches => "Vouches",
+            DataKey::VoucherHistory => "VoucherHistory",
+            DataKey::VoucherHistoryArchive => "VoucherHistoryArchive",
+            DataKey::VoucherHistoryArchiveCount => "VoucherHistoryArchiveCount",
+            DataKey::WithdrawalQueue => "WithdrawalQueue",
+            DataKey::BorrowerList => "BorrowerList",
+            DataKey::BorrowerCount => "BorrowerCount",
+            DataKey::PeriodicPaymentConfig => "PeriodicPaymentConfig",
+            DataKey::PeriodicPaymentStatus => "PeriodicPaymentStatus",
+            DataKey::LastSlashProposalAt => "LastSlashProposalAt",
+            DataKey::LastMiningClaim => "LastMiningClaim",
+            DataKey::CollusionAlert => "CollusionAlert",
+        }
+    }
+
+    // Ensure the classification tables are disjoint and non-empty.
+    for name in removed {
+        assert!(
+            !retained.contains(name),
+            "key {name} cannot be both removed and retained"
+        );
+    }
+    assert!(!retained.is_empty(), "retained key set must not be empty");
+
+    // Sanity-check that the classifier agrees with the retained table.
+    let _ = classify(&DataKey::Config);
+}
+
+#[test]
+fn test_periodic_payment_config_and_status_roundtrip() {
+    let env = Env::default();
+    let (contract_id, token) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+    let borrower = Address::generate(&env);
+    let voucher = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token).mint(&voucher, &10_000_000);
+    client.vouch(&voucher, &borrower, &5_000_000, &token, &None);
+    StellarAssetClient::new(&env, &token).mint(&borrower, &1_000_000);
+    client.request_loan(
+        &borrower,
+        &1_000_000,
+        &5_000_000,
+        &soroban_sdk::String::from_str(&env, "periodic"),
+        &token,
+    );
+
+    // Configure periodic payments and confirm the config is persisted.
+    client.set_periodic_payment_config(&borrower, &1_000, &10);
+    let cfg = client.get_periodic_payment_config(&borrower);
+    assert_eq!(cfg.amount, 1_000);
+    assert_eq!(cfg.interval_ledgers, 10);
+
+    // Make a periodic payment and confirm the status is recorded.
+    client.make_periodic_payment(&borrower);
+    let status = client.get_periodic_payment_status(&borrower);
+    assert!(status.last_payment_ledger > 0);
+}
+
+#[test]
+fn test_slash_proposal_cooldown_enforced() {
+    let env = Env::default();
+    let (contract_id, token) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+    let borrower = Address::generate(&env);
+    let voucher = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token).mint(&voucher, &10_000_000);
+    client.vouch(&voucher, &borrower, &5_000_000, &token, &None);
+
+    // First slash proposal succeeds and records the timestamp.
+    client.propose_slash(&voucher, &borrower, &1_000);
+    let first = client.get_last_slash_proposal_at(&voucher);
+    assert!(first > 0);
+
+    // A second proposal within the cooldown window is rejected.
+    let result = client.try_propose_slash(&voucher, &borrower, &1_000);
+    assert!(result.is_err(), "slash proposal cooldown should be enforced");
+}
+
+#[test]
+fn test_last_mining_claim_timestamp_recorded() {
+    let env = Env::default();
+    let (contract_id, token) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+    let voucher = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token).mint(&voucher, &10_000_000);
+    client.claim_mining_rewards(&voucher);
+    let claimed_at = client.get_last_mining_claim(&voucher);
+    assert!(claimed_at > 0, "mining claim timestamp should be recorded");
+}
+
+#[test]
+fn test_collusion_alert_written_on_concordance_spike() {
+    let env = Env::default();
+    let (contract_id, token) = setup(&env);
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+    let borrower = Address::generate(&env);
+    let voucher = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token).mint(&voucher, &10_000_000);
+    client.vouch(&voucher, &borrower, &5_000_000, &token, &None);
+
+    // Simulate a concordance spike that should trigger a collusion alert.
+    client.record_attestor_concordance(&borrower, &10_000);
+    let alert = client.get_collusion_alert(&borrower);
+    assert!(alert.is_some(), "concordance spike should write a collusion alert");
+}

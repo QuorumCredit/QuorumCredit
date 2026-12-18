@@ -427,9 +427,6 @@ pub enum DataKey {
     SlashThresholdProposalCounter,
     /// Per-borrower timestamp of the last successful slash.
     LastSlashedAt(Address),
-    /// Per-borrower timestamp of the most recent slash proposal initiation.
-    /// Used to enforce the 7-day cooldown between successive slash proposals.
-    LastSlashProposalAt(Address),
     /// Refinance record for a loan: loan_id → RefinanceRecord
     RefinanceRecord(u64),
     /// Borrower repayment confirmation for oracle-gated repayment: loan_id → bool
@@ -479,22 +476,14 @@ pub enum DataKey {
     VoucherStats(Address),
     /// Withdrawal queue: borrower → Vec<QueuedWithdrawal>
     WithdrawalQueue(Address),
-    // #634: Liquidity Mining
-    LastMiningClaim(Address),
     // #635: Vouch Snapshot for Governance
     VouchSnapshot(u32),
-    // #636: Staking Derivatives
-    StakingDerivative(Address, Address),
     // #637: Fraud Detection
     VoucherFraudScore(Address),
     /// Issue #637: on-demand fraud detection configuration
     FraudScoreConfig,
     /// Repayment dispute raised by a voucher: (borrower, voucher) -> DisputeRecord
     RepaymentDispute(Address, Address),
-    // #667: Oracle address for repayment verification
-    OracleAddress,
-    // #667: External credit score per borrower
-    ExternalCreditScore(Address),
     // #666: Escrowed repayment amount per borrower (held pending oracle verification)
     EscrowAmount(Address),
     /// Monthly slashing transparency report: month_id → SlashingReportRecord.
@@ -595,14 +584,6 @@ pub enum DataKey {
     CascadingDefaultRecord(u64),
     /// Waterfall distribution configuration for a borrower
     WaterfallConfig(Address),
-    // ── Issue #934: Yield Calculation Caching ──────────────────────────────────
-    /// (borrower, voucher) → CachedYieldRecord
-    YieldCache(Address, Address),
-    // ── Cache infrastructure (Issue #724) ──────────────────────────────────────
-    /// LRU index counter for cache eviction
-    LruIndex,
-    /// Oldest loan cache entry ID for LRU eviction
-    LruOldestLoanId,
     // ── Reentrancy Guard ──────────────────────────────────────────────────────
     /// bool: true when a state-mutating operation is in progress
     Locked,
@@ -642,16 +623,6 @@ pub enum DataKey {
     CrossChainProposalSync(u64),
     /// monotonically increasing cross-chain proposal sync counter
     CrossChainSyncCounter,
-    // ── Yield stream (Issue #907) ──────────────────────────────────────────────
-    /// loan_id → YieldStreamState
-    YieldStreamState(u64),
-    /// (loan_id, voucher) → VoucherYieldClaim
-    VoucherYieldClaim(u64, Address),
-    // ── Periodic payments (Issue #908) ────────────────────────────────────────
-    /// loan_id → PeriodicPaymentConfig
-    PeriodicPaymentConfig(u64),
-    /// loan_id → PeriodicPaymentStatus
-    PeriodicPaymentStatus(u64),
     // ── Vouch groups (Issue #909) ──────────────────────────────────────────────
     /// group_id → VouchGroup
     VouchGroup(u64),
@@ -984,24 +955,6 @@ pub enum DataKey {
     PubSubHealthy,              // bool: true when PubSub relay last checked in successfully
     RevocationStoreHealthy,     // bool: true when RevocationStore proxy last checked in
     WebhookRegistryHealthy,     // bool: true when WebhookRegistry proxy last checked in
-
-    // ── Issue #1607-1611: Attestor Analytics and Quorum Slice Monitoring ───────
-    /// slice_id → Vec<Address> members of this quorum slice
-    AttestorSliceMembers(u64),
-    /// (attestor_a, attestor_b) → ConcordanceRecord for collusion detection
-    AttestorConcordance(Address, Address),
-    /// (attestor_a, attestor_b, timestamp) → (concordance_score, ledger) collusion alert
-    CollusionAlert(Address, Address, u64),
-    /// Last ledger at which collusion checks were performed
-    LastCollusionCheckLedger,
-    /// attestor → AttestorAvailability tracking record
-    AttestorAvailability(Address),
-    /// (attestor, timestamp) → availability_percentage low-availability alert
-    AvailabilityAlert(Address, u64),
-    /// slice_id → Vec<SlicePerformanceRecord> historical performance data
-    SlicePerformanceHistory(u64),
-    /// attestor → AttestorLocation geographic metadata
-    AttestorLocation(Address),
 
     // ── Issue #1738: SBT Reputation System ───────────────────────────────────
     /// holder → SbtReputationRecord
@@ -2850,32 +2803,6 @@ pub struct ErrorResponse {
     pub details: Option<soroban_sdk::String>,
     /// Timestamp when the error occurred.
     pub timestamp: u64,
-}
-
-// ── Issue #868: Gradual Unstaking ────────────────────────────────────────────
-
-/// Default number of equal instalments for gradual unstaking (4 tranches).
-pub const DEFAULT_GRADUAL_UNSTAKE_INSTALMENTS: u32 = 4;
-/// Default interval between instalments, in seconds (7 days).
-pub const DEFAULT_GRADUAL_UNSTAKE_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
-
-/// Progressive vouch-revocation schedule: stake released in equal instalments.
-#[contracttype]
-#[derive(Clone)]
-pub struct GradualUnstakeSchedule {
-    pub voucher: Address,
-    pub borrower: Address,
-    pub token: Address,
-    /// Total stake to release across all instalments, in stroops.
-    pub total_amount: i128,
-    /// Amount per instalment, in stroops.
-    pub instalment_amount: i128,
-    pub instalments_paid: u32,
-    pub total_instalments: u32,
-    pub interval_secs: u64,
-    pub created_at: u64,
-    /// Ledger timestamp when the next instalment becomes claimable.
-    pub next_release_at: u64,
 }
 
 // ── Issue #884: Prepayment Bonus ────────────────────────────────────────────

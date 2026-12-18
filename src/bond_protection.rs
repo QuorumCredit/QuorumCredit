@@ -426,6 +426,8 @@ pub fn release_bond(
 }
 
 /// Issue #1175: Get bond protection record.
+/// Read-only: returns the stored bond for `(voucher, loan_id)`, or
+/// `ContractError::InvalidAmount` when no bond exists for that pair.
 pub fn get_bond(env: Env, loan_id: u64, voucher: Address) -> Result<VouchProtectionBond, ContractError> {
     env.storage()
         .persistent()
@@ -434,6 +436,8 @@ pub fn get_bond(env: Env, loan_id: u64, voucher: Address) -> Result<VouchProtect
 }
 
 /// Issue #1175: Get bond insurance record.
+/// Read-only: returns the stored insurance for `(voucher, loan_id)`, or
+/// `ContractError::InvalidAmount` when no insurance was purchased.
 pub fn get_bond_insurance(
     env: Env,
     loan_id: u64,
@@ -446,6 +450,8 @@ pub fn get_bond_insurance(
 }
 
 /// Issue #1175: Get bond statistics for a voucher.
+/// Read-only: returns the stored stats, or `ContractError::InvalidAmount`
+/// when the voucher has never staked a bond.
 pub fn get_bond_stats(env: Env, voucher: Address) -> Result<BondStats, ContractError> {
     env.storage()
         .persistent()
@@ -454,6 +460,9 @@ pub fn get_bond_stats(env: Env, voucher: Address) -> Result<BondStats, ContractE
 }
 
 /// Issue #1175: Get bond utilization rate (percentage of bonds used).
+/// Read-only: returns utilization in basis points (0..=10_000) derived from
+/// the voucher's stored stats, or `ContractError::InvalidAmount` when the
+/// voucher has no bond stats.
 pub fn get_bond_utilization_rate(env: Env, voucher: Address) -> Result<u32, ContractError> {
     let stats = get_bond_stats(env, voucher)?;
 
@@ -560,6 +569,50 @@ use soroban_sdk::testutils::Events as _;
 
             let refund = release_bond(env.clone(), 5, voucher.clone()).unwrap();
             assert_eq!(refund, 0, "bond fully used and premium not refundable after a claim");
+        });
+    }
+
+    /// Issue #2252: read getters return the stored bond, insurance and
+    /// utilization values, and error when the records are absent.
+    #[test]
+    fn read_getters_match_stored_state() {
+        let (env, contract_id, voucher) = setup();
+        env.as_contract(&contract_id, || {
+            // Absent records surface a clear error.
+            assert_eq!(
+                get_bond(env.clone(), 7, voucher.clone()).unwrap_err(),
+                ContractError::InvalidAmount
+            );
+            assert_eq!(
+                get_bond_insurance(env.clone(), 7, voucher.clone()).unwrap_err(),
+                ContractError::InvalidAmount
+            );
+            assert_eq!(
+                get_bond_utilization_rate(env.clone(), voucher.clone()).unwrap_err(),
+                ContractError::InvalidAmount
+            );
+
+            stake_bond_for_vouch_protection(env.clone(), 7, 7, voucher.clone(), PROTECTED, BOND).unwrap();
+            let bond = get_bond(env.clone(), 7, voucher.clone()).unwrap();
+            assert_eq!(bond.bond_amount, BOND);
+            assert_eq!(bond.protected_stake, PROTECTED);
+            assert_eq!(bond.amount_used, 0);
+            assert_eq!(bond.status, BondStatus::Active);
+            assert!(!bond.has_insurance);
+
+            purchase_bond_insurance(env.clone(), 7, voucher.clone(), BOND).unwrap();
+            let insurance = get_bond_insurance(env.clone(), 7, voucher.clone()).unwrap();
+            assert_eq!(insurance.insured_bond_amount, BOND);
+            assert_eq!(insurance.premium_paid, (BOND * BOND_INSURANCE_PREMIUM_BPS) / 10_000);
+            assert_eq!(insurance.status, InsuranceStatus::Active);
+
+            apply_bond_coverage(&env, 7, &voucher, BOND / 2).unwrap();
+            let bond = get_bond(env.clone(), 7, voucher.clone()).unwrap();
+            assert_eq!(bond.amount_used, BOND / 2);
+            assert_eq!(bond.status, BondStatus::PartiallyUsed);
+
+            let utilization = get_bond_utilization_rate(env.clone(), voucher.clone()).unwrap();
+            assert_eq!(utilization, 5_000, "half of the bond used => 50%");
         });
     }
 

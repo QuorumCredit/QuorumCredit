@@ -69,7 +69,6 @@ exclude_globs = [
     "src/governance_proposal_testing.rs",
     "src/cross_chain_test_scenarios.rs",
     "src/regression_tests.rs",
-    "src/synthetic_monitoring.rs",
     "src/detection.rs",
     "src/types.rs",
     "src/errors.rs",

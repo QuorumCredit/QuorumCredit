@@ -144,6 +144,19 @@ pub fn load_claim(env: &Env, claim_id: u64) -> Result<InsuranceClaim, ContractEr
         .ok_or(ContractError::ClaimNotFound)
 }
 
+/// Load the insurance link for a voucher/borrower pair or return
+/// `InsuranceNotLinked` when no link record exists.
+pub fn load_insurance_link(
+    env: &Env,
+    voucher: &Address,
+    borrower: &Address,
+) -> Result<InsuranceLink, ContractError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::InsuranceLink(voucher.clone(), borrower.clone()))
+        .ok_or(ContractError::InsuranceNotLinked)
+}
+
 /// Collect loan insurance fee at disbursement time.
 /// 
 /// Routes `insurance_fund_premium_bps` percentage of the loan principal

@@ -1,0 +1,9 @@
+{
+  "description": "Accepted '|| true' occurrences (issue #2315). Each entry matches one trimmed line exactly. Only 'cleanup' and 'optional' may be allowlisted; verification steps must handle failure explicitly.",
+  "entries": [
+    {"file": "scripts/backup.sh", "line": "sed -i '/^$/d' \"$DERIVED_ADDRESSES_FILE\" 2>/dev/null || true", "category": "cleanup", "reason": "Removing blank lines from a temp address list; a failure only leaves blank lines that are deduplicated later."},
+    {"file": "scripts/backup.sh", "line": "-mtime \"+$BACKUP_RETENTION_DAYS\" -delete 2>/dev/null || true", "category": "cleanup", "reason": "Pruning old backups; a missing file or race must not fail a successful backup."},
+    {"file": "scripts/backup.sh", "line": "-mtime \"+$BACKUP_RETENTION_DAYS\" -exec rm -rf {} + 2>/dev/null || true", "category": "cleanup", "reason": "Pruning old backup directories; same rationale as above."},
+    {"file": "scripts/aggregate-security-report.sh", "line": "\"$REPO_ROOT/security/reports/base-image-eol.json\" >> \"$REPORTS_DIR/README.md\" 2>/dev/null || true", "category": "optional", "reason": "Appends an informational EOL list to the report; the report is generated without it on failure."}
+  ]
+}
