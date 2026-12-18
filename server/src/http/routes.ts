@@ -43,6 +43,7 @@ import { applyDeprecationHeaders, deprecationRegistry } from "./deprecation.js";
 import { tokenExpirationMonitor } from "../auth/tokenExpirationMonitor.js";
 import { analyticsService } from "../credentials/analyticsService.js";
 import { getClientIp } from "./clientIp.js";
+import { authenticateBearer } from "../auth/requestAuth.js";
 
 export interface RouteContext {
   authSecret: string;
@@ -99,6 +100,29 @@ function queueIfPartitioned(
   res.end(
     JSON.stringify({ ...responseBody, queued: true, reason: "network partition detected; write queued for replay on recovery" })
   );
+  return true;
+}
+
+/**
+ * Issue #2284: submitting or abandoning a loan cart changes one borrower's state, so
+ * the caller must present a bearer token issued for that same borrower (the token's
+ * `borrower` claim). Writes the refusal and returns false when the token is missing,
+ * invalid, or bound to a different borrower.
+ */
+async function requireBorrowerCartAccess(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RouteContext,
+  borrower: string
+): Promise<boolean> {
+  const payload = await authenticateBearer(req, res, ctx);
+  if (!payload) return false;
+  if (payload.borrower !== borrower) {
+    metrics.incCounter("qc_cart_unauthorized_total");
+    res.writeHead(403, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "token is not authorized for this borrower" }));
+    return false;
+  }
   return true;
 }
 
@@ -508,12 +532,13 @@ export function handleHttpRequest(
 
   if (url.pathname === "/cart/submit" && req.method === "POST") {
     readJsonBody<CartRequestBody>(req)
-      .then((body) => {
+      .then(async (body) => {
         if (!body.borrower) {
           res.writeHead(400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "borrower required" }));
           return;
         }
+        if (!(await requireBorrowerCartAccess(req, res, ctx, body.borrower))) return;
         const results = loanCartStore.submitBatch(body.borrower);
         metrics.incCounter("qc_cart_batches_submitted_total");
         res.writeHead(200, { "content-type": "application/json" });
@@ -528,12 +553,13 @@ export function handleHttpRequest(
 
   if (url.pathname === "/cart/abandon" && req.method === "POST") {
     readJsonBody<CartRequestBody>(req)
-      .then((body) => {
+      .then(async (body) => {
         if (!body.borrower) {
           res.writeHead(400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "borrower required" }));
           return;
         }
+        if (!(await requireBorrowerCartAccess(req, res, ctx, body.borrower))) return;
         const abandoned = loanCartStore.abandon(body.borrower);
         if (abandoned) {
           metrics.incCounter("qc_cart_abandoned_total");
