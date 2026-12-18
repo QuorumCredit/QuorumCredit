@@ -68,8 +68,9 @@ pub mod loyalty;
 pub mod liquidity_farming;
 // Issue #110 — circuit breaker for webhook delivery
 pub mod webhook_retry;
-// Issue #111 — max webhook subscriptions per caller
-pub mod webhook_registry;
+// Issue #111 / #2279 — webhook subscriptions are stored and enforced off-chain
+// (server/src/webhooks/signature.ts). The on-chain registry was removed because
+// no ABI entrypoint reached it and the off-chain service never read it.
 // Issues #1607, #1609, #1610, #1611 — attestor analytics and quorum slice monitoring
 pub mod attestor_analytics;
 // Issue #2001 — loan covenant monitoring (LTV, DTI, payment schedule, activity,
