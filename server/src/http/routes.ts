@@ -5,6 +5,7 @@ import { issueToken } from "../auth/tokens.js";
 import { loadApiKeyStore, type ApiKeyStore } from "../auth/apiKeyStore.js";
 import { defaultAuthRateLimiter, type AuthRateLimiter } from "../auth/rateLimiter.js";
 import { metrics } from "./metricsRegistry.js";
+import { handleI18nMissingKeyReport } from "./i18nMissingKeyTelemetry.js";
 import { expenseStore, isExpenseCategory, isValidExpenseAmount } from "../expenses/expenseStore.js";
 import { loanCartStore } from "../cart/loanCartStore.js";
 import { batchVerificationStore } from "../batch/batchVerificationStore.js";
@@ -243,6 +244,12 @@ export function handleHttpRequest(
   if (req.method === "GET" && url.pathname === "/metrics") {
     res.writeHead(200, { "content-type": "text/plain; version=0.0.4" });
     res.end(metrics.toPrometheusText());
+    return;
+  }
+
+  // Issue #2308: dashboard reports missing translation keys (sendBeacon, no auth).
+  if (req.method === "POST" && url.pathname === "/api/v1/telemetry/i18n-missing-key") {
+    void handleI18nMissingKeyReport(req, res);
     return;
   }
 
