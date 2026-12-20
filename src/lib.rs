@@ -1,5 +1,8 @@
 #![no_std]
 
+#[cfg(test)]
+mod protocol_health_test;
+
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token, Address, Bytes,
     BytesN, Env, String, Symbol, Vec,

@@ -569,7 +569,7 @@ pub fn calculate_protocol_health_score(env: &Env) -> i128 {
     }
 
     // 40%: yield reserve solvent (non-zero balance)
-    let reserve: i128 = env.storage().instance().get(&DataKey::YieldReserve).unwrap_or(0);
+    let reserve = crate::loan::get_yield_reserve_balance(env.clone());
     if reserve > 0 {
         score += 4_000;
     }
