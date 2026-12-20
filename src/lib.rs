@@ -194,6 +194,8 @@ mod liquidity_farming_test;
 #[cfg(test)]
 mod staking_pool_test;
 #[cfg(test)]
+mod event_topic_shapes_test;
+#[cfg(test)]
 mod loan_cart_test;
 #[cfg(test)]
 mod repay_validation_test;
@@ -1409,8 +1411,10 @@ impl QuorumCreditContract {
             },
         );
 
+        // Own topic: the staking pool publishes ("pool", "created") with a
+        // different payload shape, and indexers decode by topic (#2331).
         env.events().publish(
-            (symbol_short!("pool"), symbol_short!("created")),
+            (symbol_short!("loanpool"), symbol_short!("created")),
             (pool_id, borrowers.len(), total_amount),
         );
 
