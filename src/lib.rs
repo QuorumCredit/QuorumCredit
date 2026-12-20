@@ -30,6 +30,7 @@ pub mod differential_testing;
 pub mod errors;
 pub mod governance;
 pub mod helpers;
+pub mod key_storage;
 pub mod insurance;
 pub mod insurance_marketplace;
 pub mod loan;
