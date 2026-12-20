@@ -46,6 +46,13 @@ npm install
    PORT=3000
    ```
 
+All three network settings are required, including on testnet. `CONTRACT_ID` must
+be a checksum-valid Stellar contract address (`C...`), not an account address.
+Missing or blank settings cause startup to exit with a nonzero status before
+loading the database or opening the API listener. There are no implicit testnet
+defaults. Use the RPC URL and network passphrase for the same intended network;
+startup validation does not query the RPC to verify that the contract is deployed.
+
 ### Running the Service
 
 ```bash
@@ -320,6 +327,7 @@ docker build -t quorumcredit-indexer .
 docker run -p 3000:3000 \
   -e CONTRACT_ID=YOUR_CONTRACT_ID \
   -e RPC_URL=https://soroban-testnet.stellar.org:443 \
+  -e NETWORK_PASSPHRASE='Test SDF Network ; September 2015' \
   quorumcredit-indexer
 ```
 
@@ -327,9 +335,9 @@ docker run -p 3000:3000 \
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `RPC_URL` | Soroban RPC URL | `https://soroban-testnet.stellar.org:443` |
+| `RPC_URL` | Soroban RPC URL for the intended network | Required; no fallback |
 | `CONTRACT_ID` | QuorumCredit contract ID | Required |
-| `NETWORK_PASSPHRASE` | Network passphrase | `Test SDF Network ; September 2015` |
+| `NETWORK_PASSPHRASE` | Passphrase for the intended network | Required; no fallback |
 | `PORT` | API server port | `3000` |
 
 ## Troubleshooting
