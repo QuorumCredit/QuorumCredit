@@ -935,11 +935,11 @@ EmergencyBypassNotAuthorised = 131,
 
     // ── Issue #1628 / #2272: Proof-of-work admission control ─────────────────
     /// The requested proof-of-work difficulty is outside MIN..=MAX_POW_DIFFICULTY.
-    InvalidDifficulty = 271,
+    InvalidDifficulty = 296,
     /// This (holder, nonce) proof-of-work nonce has already been consumed.
-    NonceAlreadyUsed = 272,
+    NonceAlreadyUsed = 297,
     /// The supplied nonce does not meet the current proof-of-work difficulty.
-    InsufficientProofOfWork = 273,
+    InsufficientProofOfWork = 298,
 }
 
 #[cfg(test)]
