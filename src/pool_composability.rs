@@ -1,8 +1,37 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-/// Lending Pool Composability Module (Issue #1187)
-/// Enables lending pools to integrate with external DeFi protocols,
-/// supporting yield farming and cross-protocol asset management.
+//! Lending Pool Composability Module (Issue #1187)
+//!
+//! Enables lending pools to integrate with external DeFi protocols,
+//! supporting yield farming and cross-protocol asset management.
+//!
+//! ## Decision: external pool composition ships (Issue #2278)
+//!
+//! The module is exposed through the contract ABI with the `pool_` prefix.
+//! Every state-changing entrypoint is admin-gated and blocked while the
+//! contract is paused. The functions here do bookkeeping only. They do not
+//! move tokens, so the admin gate is what keeps yield and TVL records
+//! trustworthy.
+//!
+//! | Function | Exposed as | Access |
+//! |---|---|---|
+//! | `register_external_pool` | `pool_register_external` | Admin |
+//! | `deposit_to_external_pool` | `pool_deposit_external` | Admin |
+//! | `record_yield_earning` | `pool_record_yield` | Admin |
+//! | `create_portfolio_snapshot` | `pool_create_snapshot` | Admin |
+//! | `deactivate_pool` | `pool_deactivate` | Admin |
+//! | `set_freshness_window` | `pool_set_freshness_window` | Admin |
+//! | `claim_all_yields` | `pool_claim_all_yields` | Read-only sum. It does **not** transfer or reset yield. |
+//! | `get_aggregated_yield` | `pool_get_aggregated_yield` | Read-only |
+//! | `get_portfolio_allocation` | `pool_get_allocation` | Read-only |
+//! | `get_active_pools` | `pool_get_active_pools` | Read-only |
+//! | `get_external_pool` | `pool_get_external` | Read-only |
+//! | `get_total_external_tvl` | `pool_get_total_tvl` | Read-only |
+//! | `calculate_weighted_avg_apy` | `pool_weighted_avg_apy` | Read-only |
+//! | `get_freshness_window` | `pool_get_freshness_window` | Read-only |
+//!
+//! Deposits to a missing or inactive external pool, and yield reports for an
+//! unknown deposit, are rejected with `NotFound`.
 
 use crate::errors::ContractError;
 use crate::types::DataKey;
@@ -88,7 +117,7 @@ pub struct PoolAllocation {
 /// Portfolio composition snapshot
 #[derive(Clone, Debug)]
 #[contracttype]
-pub struct PortfolioSnapshot {
+pub struct PoolPortfolioSnapshot {
     /// Timestamp of snapshot
     pub timestamp: u64,
     /// Total portfolio value
@@ -221,6 +250,12 @@ pub fn deposit_to_external_pool(
         return Err(ContractError::InvalidAmount);
     }
 
+    // Issue #2278: deposits must target a registered, active external pool.
+    let external_pool = get_external_pool(env, external_pool_id)?;
+    if !external_pool.is_active {
+        return Err(ContractError::NotFound);
+    }
+
     let now = env.ledger().timestamp();
 
     // Get next deposit ID
@@ -267,6 +302,16 @@ pub fn record_yield_earning(
 ) -> Result<YieldEarning, ContractError> {
     if amount <= 0 || apy_bps > 10_000 {
         return Err(ContractError::InvalidAmount);
+    }
+
+    // Issue #2278: a yield report must reference an existing deposit.
+    let known_deposits: Vec<ExternalPoolDeposit> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::Custom(EXTERNAL_DEPOSITS_KEY.into()))
+        .unwrap_or(Vec::new(env));
+    if !known_deposits.iter().any(|d| d.deposit_id == deposit_id) {
+        return Err(ContractError::NotFound);
     }
 
     let now = env.ledger().timestamp();
@@ -356,7 +401,7 @@ pub fn create_portfolio_snapshot(
     env: &Env,
     internal_pool_id: u64,
     total_value: i128,
-) -> Result<PortfolioSnapshot, ContractError> {
+) -> Result<PoolPortfolioSnapshot, ContractError> {
     if total_value <= 0 {
         return Err(ContractError::InvalidAmount);
     }
@@ -390,14 +435,14 @@ pub fn create_portfolio_snapshot(
         }
     }
 
-    let snapshot = PortfolioSnapshot {
+    let snapshot = PoolPortfolioSnapshot {
         timestamp: now,
         total_value,
         allocations,
     };
 
     // Store snapshot
-    let mut snapshots: Vec<PortfolioSnapshot> = env
+    let mut snapshots: Vec<PoolPortfolioSnapshot> = env
         .storage()
         .persistent()
         .get(&DataKey::Custom(PORTFOLIO_SNAPSHOTS_KEY.into()))

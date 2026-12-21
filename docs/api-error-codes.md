@@ -236,3 +236,17 @@ Error codes are **stable across contract upgrades**. Once a code is assigned to 
 > [!IMPORTANT]
 > **Breaking change note**: Error code `46` was previously used for _both_ `InvalidBps` (0–10000 range check) and `WithdrawalAlreadyQueued` (a duplicate discriminant bug). This bug has been corrected: `WithdrawalAlreadyQueued` is now code **54**. Integrators relying on the old code 46 mapping to `WithdrawalAlreadyQueued` must update to 54.
 
+## Duplicate Code Fix (Issue #2330)
+
+Four pairs of `ContractError` variants shared a numeric code, so clients and the indexer could not tell the two errors in a pair apart. The variant that landed on `main` first keeps its code. The newer variant in each pair moves to a new, previously unused code:
+
+| Previous code | Keeps the code | Reassigned variant | New code |
+|---------------|----------------|--------------------|----------|
+| 187 | `StakingPoolNotFound` | `AppealAlreadyPending` | 274 |
+| 221 | `RefinanceLimitExceeded` | `InsuranceContributionTooLarge` | 271 |
+| 266 | `CooldownBypassReasonTooLong` | `StakeNotUnlocked` | 272 |
+| 270 | `NotImplemented` | `NotEligibleYet` | 273 |
+
+> [!IMPORTANT]
+> **Migration note**: integrators that match on these codes must update. Treat 187 as `StakingPoolNotFound` and 274 as `AppealAlreadyPending`; 221 as `RefinanceLimitExceeded` and 271 as `InsuranceContributionTooLarge`; 266 as `CooldownBypassReasonTooLong` and 272 as `StakeNotUnlocked`; 270 as `NotImplemented` and 273 as `NotEligibleYet`. A unit test now asserts that every `ContractError` discriminant is unique.
+

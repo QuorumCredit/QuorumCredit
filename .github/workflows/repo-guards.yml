@@ -38,3 +38,6 @@ jobs:
 
       - name: Require one storage type per DataKey variant (#2336)
         run: python3 scripts/check_datakey_storage_consistency.py
+
+      - name: Reject event topics published with more than one payload arity (#2331)
+        run: python3 scripts/check_event_topic_arity.py

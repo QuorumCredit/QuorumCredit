@@ -269,8 +269,10 @@ pub fn create_dao_proposal(
     updated_metrics.proposals_created += 1;
     save_metrics(&env, &updated_metrics);
 
+    // Own topic: the admin governance queue publishes ("gov", "propose")
+    // with a different payload shape, and indexers decode by topic (#2331).
     env.events().publish(
-        (symbol_short!("gov"), symbol_short!("propose")),
+        (symbol_short!("dao"), symbol_short!("propose")),
         (proposer, proposal_id, description),
     );
 
