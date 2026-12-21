@@ -42,6 +42,11 @@ import { buildCredentialArchivalService } from "../credentials/credentialArchiva
 import { parseBoundedInt, parseBoundedIntStrict } from "./queryParams.js";
 import { applyDeprecationHeaders, deprecationRegistry } from "./deprecation.js";
 import { tokenExpirationMonitor } from "../auth/tokenExpirationMonitor.js";
+import {
+  authorizeManagementRequest,
+  logManagementMutation,
+  requiredManagementRole,
+} from "../auth/managementAccess.js";
 import { analyticsService } from "../credentials/analyticsService.js";
 import { getClientIp } from "./clientIp.js";
 // Verification path: fallback chain + cache + advisory fraud score (#2296).
@@ -189,7 +194,48 @@ function verificationStatusBody(view: VerificationStatusView, cached: boolean) {
 
 /** Minimal router for the handful of REST endpoints this service exposes — not
  * pulling in Express for three routes. */
-export function handleHttpRequest(
+/**
+ * Entry point for every HTTP request.
+ *
+ * Management routes (token revocation, admin, credential maintenance) are
+ * checked for a signed bearer token with the required role before any handler
+ * runs. Everything else dispatches immediately, so public routes keep their
+ * synchronous behaviour.
+ */
+export async function handleHttpRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RouteContext
+): Promise<void> {
+  const url = new URL(req.url ?? "", "http://internal");
+  const required = requiredManagementRole(req.method, url.pathname);
+  if (required === null) {
+    dispatchHttpRequest(req, res, ctx);
+    return;
+  }
+
+  try {
+    const caller = await authorizeManagementRequest(req, res, {
+      authSecret: ctx.authSecret,
+      revocationStore: ctx.revocationStore,
+      required,
+    });
+    if (!caller) return;
+    logManagementMutation(req.method, url.pathname, caller);
+    dispatchHttpRequest(req, res, ctx);
+  } catch (error) {
+    logger.error("management route authorization failed", {
+      path: url.pathname,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (!res.headersSent) {
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "internal server error" }));
+    }
+  }
+}
+
+function dispatchHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   ctx: RouteContext
