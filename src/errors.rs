@@ -734,7 +734,7 @@ EmergencyBypassNotAuthorised = 131,
     AppealAlreadyPending = 274,
     // ── Issue #1238: Staking Pool ─────────────────────────────────────────────
     /// No staking pool found for the given pool_id.
-    StakingPoolNotFound = 271,
+    StakingPoolNotFound = 187,
     /// Operation requires an Active staking pool, but the pool is Draining or Closed.
     StakingPoolNotActive = 188,
     // ── Issue #1247: Referral Rewards ─────────────────────────────────────────
@@ -809,7 +809,7 @@ EmergencyBypassNotAuthorised = 131,
     // ── Issue #10: Refinance chain limits ────────────────────────────────────
     /// The borrower has reached the maximum number of refinances allowed in a
     /// single loan chain (`max_refinances_per_loan_chain`).
-    RefinanceLimitExceeded = 272,
+    RefinanceLimitExceeded = 221,
     /// A refinance was attempted before the minimum cooldown period between
     /// consecutive refinances has elapsed.
     RefinanceCooldownActive = 222,
