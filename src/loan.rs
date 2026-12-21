@@ -823,7 +823,8 @@ pub fn set_yield_reserve(
     Ok(())
 }
 
-/// Get yield reserve
+/// Canonical yield reserve reader. All production reads use this persistent
+/// storage key, matching reserve funding, staking payouts, and referral rewards.
 pub fn get_yield_reserve_balance(env: Env) -> i128 {
     env.storage()
         .persistent()

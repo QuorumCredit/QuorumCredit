@@ -501,7 +501,9 @@ pub enum ContractError {
     /// Insurance pool has no funds to cover the claim.
     InsurancePoolEmpty = 44,
     /// Admin contribution exceeds `insurance_fund_max_contribution` cap (#1437).
-    InsuranceContributionTooLarge = 221,
+    /// Reassigned from 221 to 271 (issue #2330): 221 was already used by
+    /// `RefinanceLimitExceeded`, which landed on main first.
+    InsuranceContributionTooLarge = 271,
     /// Insurance claim already made for this loan.
     InsuranceClaimAlreadyMade = 45,
     /// Basis points value is invalid (must be 0–10000).
@@ -643,7 +645,9 @@ EmergencyBypassNotAuthorised = 131,
     TreasuryTransferFailed = 268,
     /// Voter has no active vouched stake and cannot vote on treasury proposals.
     NoVouchedStake = 269,
-    NotEligibleYet = 270,
+    /// Reassigned from 270 to 273 (issue #2330): 270 was already used by
+    /// `NotImplemented`, which landed on main first.
+    NotEligibleYet = 273,
     /// Cross-collateral pool not found.
     CollateralPoolNotFound = 132,
     /// Cross-collateral pool is already active (has an assigned borrower).
@@ -725,7 +729,9 @@ EmergencyBypassNotAuthorised = 131,
     /// A slash appeal is already in progress for this borrower via the other
     /// appeal mechanism. Only one appeal mechanism (evidence-based #552 or
     /// escrow-quorum #841) may be active at a time to prevent double-refunds.
-    AppealAlreadyPending = 187,
+    /// Reassigned from 187 to 274 (issue #2330): 187 was already used by
+    /// `StakingPoolNotFound`, which landed on main first.
+    AppealAlreadyPending = 274,
     // ── Issue #1238: Staking Pool ─────────────────────────────────────────────
     /// No staking pool found for the given pool_id.
     StakingPoolNotFound = 271,
@@ -886,7 +892,9 @@ EmergencyBypassNotAuthorised = 131,
     /// Issue #1907: a monotonic ID counter would overflow u64 on increment.
     CounterOverflow = 251,
     /// Issue #2071: SBT stake claimed before its `unlocks_at` time (distinct from LoanPastDeadline).
-    StakeNotUnlocked = 273,
+    /// Reassigned from 266 to 272 (issue #2330): 266 was already used by
+    /// `CooldownBypassReasonTooLong`, which landed on main first.
+    StakeNotUnlocked = 272,
     // ── Issue #1631 / #1929: Credential Field-Level Permissions ──────────────
     /// An invalid field permission value (must be 0-3) was supplied.
     InvalidPermission = 252,
@@ -923,7 +931,16 @@ EmergencyBypassNotAuthorised = 131,
     /// Rate-limit refill window is outside the allowed range.
     InvalidRateLimitWindow = 265,
     /// Entry point is not yet implemented; the feature is scaffolded but not built.
-    NotImplemented = 274,
+    NotImplemented = 270,
+
+    // ── Issue #1628 / #2272: Proof-of-work admission control ─────────────────
+    /// The requested proof-of-work difficulty is outside MIN..=MAX_POW_DIFFICULTY.
+    InvalidDifficulty = 296,
+    /// This (holder, nonce) proof-of-work nonce has already been consumed.
+    NonceAlreadyUsed = 297,
+    /// The supplied nonce does not meet the current proof-of-work difficulty.
+    InsufficientProofOfWork = 298,
+
     // ── Codes restored after being dropped from this enum ──
     BondAlreadyActive = 275,
     BridgeAttestationRequired = 276,
@@ -952,4 +969,57 @@ EmergencyBypassNotAuthorised = 131,
     GradualUnstakeNotFound = 135,
     GradualUnstakeAlreadyActive = 136,
     GradualUnstakeNotDue = 137,
+}
+
+#[cfg(test)]
+mod contract_error_code_tests {
+    /// Issue #2330: every `ContractError` variant must have its own numeric code,
+    /// because clients and the indexer identify errors by code alone.
+    ///
+    /// The enum source is parsed instead of listing variants, so variants added
+    /// later are covered automatically. Written without `std` because the crate
+    /// is `#![no_std]`.
+    #[test]
+    fn contract_error_discriminants_are_unique() {
+        fn variants(src: &str) -> impl Iterator<Item = (&str, u32)> + '_ {
+            let start = src
+                .find("pub enum ContractError {")
+                .expect("ContractError enum not found");
+            let body = &src[start..];
+            let end = body
+                .find("\n}")
+                .expect("end of ContractError enum not found");
+            body[..end].lines().filter_map(|line| {
+                let line = line.trim();
+                if line.starts_with("//") {
+                    return None;
+                }
+                let (name, code) = line.split_once('=')?;
+                let name = name.trim();
+                if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    return None;
+                }
+                let code = code
+                    .trim()
+                    .trim_end_matches(',')
+                    .trim()
+                    .parse::<u32>()
+                    .expect("non-literal discriminant");
+                Some((name, code))
+            })
+        }
+
+        let src = include_str!("errors.rs");
+        let count = variants(src).count();
+        assert!(count > 200, "parsed only {count} ContractError variants");
+
+        for (i, (name_a, code_a)) in variants(src).enumerate() {
+            for (name_b, code_b) in variants(src).skip(i + 1) {
+                assert!(
+                    code_a != code_b,
+                    "duplicate ContractError code {code_a}: {name_a} and {name_b}"
+                );
+            }
+        }
+    }
 }

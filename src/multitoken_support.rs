@@ -104,9 +104,30 @@ pub fn get_bridge_metadata(env: &Env, token: &Address) -> Option<TokenBridgeMeta
         .get(&DataKey::TokenBridgeMetadata(token.clone()))
 }
 
+/// Update the tracked balance of a bridged token.
+pub fn update_bridged_token_balance(
+    env: &Env,
+    token: &Address,
+    amount: i128,
+) -> Result<(), ContractError> {
+    let current: i128 = crate::key_storage::read_bridged_token_balance(env, token).unwrap_or(0);
+
+    let new_balance = current
+        .checked_add(amount)
+        .ok_or(ContractError::StakeOverflow)?;
+
+    if new_balance < 0 {
+        return Err(ContractError::InsufficientFunds);
+    }
+
+    crate::key_storage::write_bridged_token_balance(env, token, new_balance);
+
+    Ok(())
+}
+
 /// Get the current balance of a bridged token.
 pub fn get_bridged_token_balance(env: &Env, token: &Address) -> i128 {
-    crate::bridge::get_bridged_token_balance(env.clone(), token.clone())
+    crate::key_storage::read_bridged_token_balance(env, token).unwrap_or(0)
 }
 
 /// Update the price of a bridged token (called by oracle or admin).
@@ -214,9 +235,25 @@ pub fn get_dex_contract(env: &Env) -> Option<Address> {
 
 // ── Issue #1077: Dynamic Yield Based on Token Liquidity ───────────────────────
 
+/// Set the liquidity tier for a token.
+pub fn set_token_liquidity_tier(
+    env: &Env,
+    token: &Address,
+    tier: u32,
+) -> Result<(), ContractError> {
+    // Validate tier is 0-3
+    if tier > 3 {
+        return Err(ContractError::InvalidAmount);
+    }
+
+    crate::key_storage::write_token_liquidity_tier(env, token, tier);
+
+    Ok(())
+}
+
 /// Get the liquidity tier for a token.
 pub fn get_token_liquidity_tier(env: &Env, token: &Address) -> u32 {
-    crate::bridge::get_token_liquidity_tier(env.clone(), token.clone())
+    crate::key_storage::read_token_liquidity_tier(env, token).unwrap_or(0) // Default to tier 0 (high liquidity)
 }
 
 /// Set the yield bonus for each liquidity tier.

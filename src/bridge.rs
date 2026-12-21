@@ -45,10 +45,7 @@ pub(crate) const DEFAULT_TIER_BONUS_BPS: [i128; 4] = [0, 50, 150, 300];
 ///
 /// Returns 0 (most liquid) if the tier has never been set for this token.
 pub fn get_token_liquidity_tier(env: Env, token_addr: Address) -> u32 {
-    env.storage()
-        .persistent()
-        .get(&DataKey::TokenLiquidityTier(token_addr))
-        .unwrap_or(0u32)
+    crate::key_storage::read_token_liquidity_tier(&env, &token_addr).unwrap_or(0u32)
 }
 
 /// Admin: set the liquidity tier (0–3) for a given token address.
@@ -68,9 +65,7 @@ pub fn set_token_liquidity_tier(
         return Err(ContractError::InvalidAmount);
     }
 
-    env.storage()
-        .persistent()
-        .set(&DataKey::TokenLiquidityTier(token_addr.clone()), &tier);
+    crate::key_storage::write_token_liquidity_tier(&env, &token_addr, tier);
 
     env.events().publish(
         (symbol_short!("bridge"), symbol_short!("tier_set")),
@@ -85,11 +80,7 @@ pub fn set_token_liquidity_tier(
 ///
 /// Falls back to `DEFAULT_TIER_BONUS_BPS` if the config vector is too short.
 pub fn liquidity_tier_bonus_bps(env: &Env, token_addr: &Address) -> i128 {
-    let tier: u32 = env
-        .storage()
-        .persistent()
-        .get(&DataKey::TokenLiquidityTier(token_addr.clone()))
-        .unwrap_or(0u32);
+    let tier: u32 = crate::key_storage::read_token_liquidity_tier(env, token_addr).unwrap_or(0u32);
 
     let tier_idx = tier as usize;
     let cfg = config(env);
@@ -170,19 +161,14 @@ fn bridge_token_inner(
     }
 
     // Update the bridged-token balance tracker.
-    let prev_balance: i128 = env
-        .storage()
-        .persistent()
-        .get(&DataKey::BridgedTokenBalance(source_token.clone()))
-        .unwrap_or(0i128);
+    let prev_balance: i128 =
+        crate::key_storage::read_bridged_token_balance(env, source_token).unwrap_or(0i128);
 
     let new_balance = prev_balance
         .checked_add(amount)
         .ok_or(ContractError::ArithmeticError)?;
 
-    env.storage()
-        .persistent()
-        .set(&DataKey::BridgedTokenBalance(source_token.clone()), &new_balance);
+    crate::key_storage::write_bridged_token_balance(env, source_token, new_balance);
 
     env.events().publish(
         (symbol_short!("bridge"), symbol_short!("token_in")),
@@ -228,10 +214,7 @@ pub fn is_approved_bridge(env: &Env, bridge_contract: &Address) -> bool {
 
 /// Query the bridged-token balance for a given token address.
 pub fn get_bridged_token_balance(env: Env, token_addr: Address) -> i128 {
-    env.storage()
-        .persistent()
-        .get(&DataKey::BridgedTokenBalance(token_addr))
-        .unwrap_or(0i128)
+    crate::key_storage::read_bridged_token_balance(&env, &token_addr).unwrap_or(0i128)
 }
 
 /// Admin: set the oracle price (in basis points) for a bridge token, relative to
@@ -308,9 +291,7 @@ pub fn withdraw_bridged_token(
         .ok_or(ContractError::ArithmeticError)?;
 
     // Update the tracker before the external transfer.
-    env.storage()
-        .persistent()
-        .set(&DataKey::BridgedTokenBalance(token_addr.clone()), &new_balance);
+    crate::key_storage::write_bridged_token_balance(&env, &token_addr, new_balance);
 
     token::Client::new(&env, &token_addr).transfer(
         &env.current_contract_address(),
@@ -512,11 +493,8 @@ fn repay_with_swap_inner(
 
     // Compute the new bridged balance before moving any tokens, so an overflow
     // aborts the call instead of leaving tokens held but unaccounted for.
-    let prev_bal: i128 = env
-        .storage()
-        .persistent()
-        .get(&DataKey::BridgedTokenBalance(payment_token.clone()))
-        .unwrap_or(0i128);
+    let prev_bal: i128 =
+        crate::key_storage::read_bridged_token_balance(env, payment_token).unwrap_or(0i128);
     let new_bal = prev_bal
         .checked_add(pull_amount)
         .ok_or(ContractError::ArithmeticError)?;
@@ -525,9 +503,7 @@ fn repay_with_swap_inner(
     let src_client = token::Client::new(env, payment_token);
     src_client.transfer(borrower, &env.current_contract_address(), &pull_amount);
 
-    env.storage()
-        .persistent()
-        .set(&DataKey::BridgedTokenBalance(payment_token.clone()), &new_bal);
+    crate::key_storage::write_bridged_token_balance(env, payment_token, new_bal);
 
     env.events().publish(
         (symbol_short!("bridge"), symbol_short!("swap")),
@@ -755,16 +731,12 @@ mod tests {
         env.as_contract(&contract_id, || {
             // Tier 0 → 0 bps bonus
             let t0 = Address::generate(&env);
-            env.storage()
-                .persistent()
-                .set(&DataKey::TokenLiquidityTier(t0.clone()), &0u32);
+            crate::key_storage::write_token_liquidity_tier(&env, &t0, 0u32);
             assert_eq!(liquidity_tier_bonus_bps(&env, &t0), 0);
 
             // Tier 3 → 300 bps bonus (DEFAULT_TIER_BONUS_BPS[3])
             let t3 = Address::generate(&env);
-            env.storage()
-                .persistent()
-                .set(&DataKey::TokenLiquidityTier(t3.clone()), &3u32);
+            crate::key_storage::write_token_liquidity_tier(&env, &t3, 3u32);
             // With an empty config vector, falls back to DEFAULT_TIER_BONUS_BPS
             assert_eq!(liquidity_tier_bonus_bps(&env, &t3), 300);
         });
@@ -920,6 +892,52 @@ mod tests {
             get_bridged_token_balance(env.clone(), token_addr.clone())
         });
         assert_eq!(balance, 400);
+    }
+
+    #[test]
+    fn test_bridge_credit_is_visible_to_multitoken_support() {
+        let (env, contract_id) = make_env();
+        let caller = Address::generate(&env);
+        let bridge = Address::generate(&env);
+        let (token_addr, admins) = env.as_contract(&contract_id, || {
+            let cfg = config(&env);
+            (cfg.token, cfg.admins)
+        });
+        StellarAssetClient::new(&env, &token_addr).mint(&caller, &1_000);
+
+        let approve = env.as_contract(&contract_id, || {
+            set_approved_bridge(env.clone(), admins.clone(), bridge.clone(), true)
+        });
+        assert_eq!(approve, Ok(()));
+
+        let result = env.as_contract(&contract_id, || {
+            bridge_token_inner(&env, &caller, &bridge, &token_addr, 400)
+        });
+        assert_eq!(result, Ok(()));
+
+        let multitoken_balance = env.as_contract(&contract_id, || {
+            crate::multitoken_support::get_bridged_token_balance(&env, &token_addr)
+        });
+        assert_eq!(multitoken_balance, 400);
+    }
+
+    #[test]
+    fn test_liquidity_tier_set_by_bridge_is_visible_to_multitoken_support() {
+        let (env, contract_id) = make_env();
+        let token_addr = Address::generate(&env);
+        let admins = env.as_contract(&contract_id, || config(&env).admins);
+
+        let result = env.as_contract(&contract_id, || {
+            set_token_liquidity_tier(env.clone(), admins.clone(), token_addr.clone(), 2u32)
+        });
+        assert_eq!(result, Ok(()));
+
+        env.as_contract(&contract_id, || {
+            assert_eq!(
+                crate::multitoken_support::get_token_liquidity_tier(&env, &token_addr),
+                2u32
+            );
+        });
     }
 
     // ── #1454/#1455: `repay_cross_chain_atomic` replay + reentrancy ──────────

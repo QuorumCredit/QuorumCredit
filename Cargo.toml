@@ -12,6 +12,8 @@ crate-type = ["cdylib"]
 
 [features]
 mainnet-tests = []
+# Off-chain Monte Carlo economic model (Issue #2280). Not part of the deployed WASM.
+economic-simulation = []
 
 [dependencies]
 soroban-sdk = { version = "26.0.0", features = ["alloc"] }

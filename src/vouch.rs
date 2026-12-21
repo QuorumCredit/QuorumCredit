@@ -1073,8 +1073,11 @@ pub fn process_withdrawal_batch(env: &Env, borrower: &Address, count: u32) -> u3
     for i in 0..queue.len() {
         let queued = queue.get(i).unwrap_or_else(|| panic_with_error!(env, ContractError::WithdrawalNotQueued));
         if i < process_count {
+            // Own topic: process_withdrawal_queue publishes ("wq", "processed")
+            // with the refunded stake as a third field; this path refunds
+            // nothing, so its two-field payload gets a separate topic (#2331).
             env.events().publish(
-                (symbol_short!("wq"), symbol_short!("processed")),
+                (symbol_short!("wq"), symbol_short!("batchProc")),
                 (queued.voucher.clone(), borrower.clone()),
             );
             processed += 1;

@@ -213,6 +213,45 @@ mod insurance_tests {
         );
     }
 
+    /// Issue #2277: a quote must match the product's premium schedule exactly,
+    /// using floor integer division, including amounts that do not divide evenly.
+    /// Also verifies that the provider record is readable through the ABI.
+    #[test]
+    fn test_quote_matches_premium_schedule_and_provider_is_readable() {
+        let s = setup();
+        let borrower = Address::generate(&s.env);
+        let static_tag = Bytes::from_slice(&s.env, b"static");
+
+        let prov_id = s
+            .client
+            .ins_register_provider(&SorobanString::from_str(&s.env, "Schedule"), &static_tag)
+            .unwrap();
+        // 80% coverage, 2.5% premium.
+        let prod_id = s
+            .client
+            .ins_add_product(&prov_id, &SorobanString::from_str(&s.env, "Odd"), &8_000u32, &250u32)
+            .unwrap();
+
+        let provider = s.client.ins_get_provider(&prov_id).unwrap();
+        assert_eq!(provider.id, prov_id);
+        assert!(provider.active);
+        assert!(s.client.ins_get_provider(&(prov_id + 99)).is_none());
+
+        // 333_333 * 8_000 / 10_000 = 266_666 (floor), 333_333 * 250 / 10_000 = 8_333 (floor).
+        let loan_amount: i128 = 333_333;
+        let quote_id = s
+            .client
+            .ins_fetch_quote(&prod_id, &borrower, &loan_amount)
+            .unwrap();
+        let quote = s.client.ins_get_quote(&quote_id).unwrap();
+
+        assert_eq!(quote.loan_amount, loan_amount);
+        assert_eq!(quote.coverage_amount, 266_666);
+        assert_eq!(quote.premium_amount, 8_333);
+        assert_eq!(quote.product_id, prod_id);
+        assert_eq!(quote.provider_id, prov_id);
+    }
+
     // ── Integration: persistent storage / cross-"instance" visibility ─────────
 
     /// A quote issued via one client binding is immediately readable and

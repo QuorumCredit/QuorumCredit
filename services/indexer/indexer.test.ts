@@ -7,10 +7,12 @@
 import { EventIndexer } from './indexer';
 import fs from 'fs';
 import path from 'path';
+import { StrKey } from '@stellar/stellar-sdk';
 
 // Mock environment variables
-process.env.CONTRACT_ID = 'CTEST123456789ABCDEF';
+process.env.CONTRACT_ID = StrKey.encodeContract(Buffer.alloc(32, 1));
 process.env.RPC_URL = 'https://soroban-testnet.stellar.org:443';
+process.env.NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015';
 
 const TEST_DB_PATH = path.join(__dirname, 'events.db.json');
 const TEST_CURSOR_PATH = path.join(__dirname, 'cursor.json');

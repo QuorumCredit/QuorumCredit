@@ -385,11 +385,7 @@ pub fn distribute_yield(
     }
 
     // Deduct from the protocol yield reserve.
-    let reserve: i128 = env
-        .storage()
-        .persistent()
-        .get(&DataKey::YieldReserve)
-        .unwrap_or(0);
+    let reserve = crate::loan::get_yield_reserve_balance(env.clone());
     if reserve < yield_amount {
         return Err(ContractError::InsufficientYieldReserve);
     }
