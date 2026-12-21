@@ -38,12 +38,19 @@
 //!   Warning → UnderReview → PendingAcceleration → Accelerated.
 
 use crate::errors::ContractError;
-use crate::helpers::{config, get_active_loan_record};
+use crate::helpers::config;
 use crate::types::{
     BreachSeverity, CovenantBreach, CovenantMonitoringEvent, CovenantType,
     DataKey, EscalationStage, LoanCovenantConfig, LoanCovenantStatus,
 };
 use soroban_sdk::{symbol_short, Address, Env, String as SorobanString, Vec};
+
+fn load_loan(env: &Env, loan_id: u64) -> Result<crate::types::LoanRecord, ContractError> {
+    env.storage()
+        .persistent()
+        .get(&crate::types::DataKey::Loan(loan_id))
+        .ok_or(ContractError::NoActiveLoan)
+}
 
 /// Initialize covenant monitoring for a loan.
 ///
@@ -118,6 +125,20 @@ pub fn initialize_loan_covenants(
     Ok(())
 }
 
+/// Run covenant monitoring for a loan if covenants were initialized for it.
+///
+/// Covenants are opt-in per loan (see [`initialize_loan_covenants`]), so a loan
+/// without a configuration is not monitored and returns `None`.
+pub fn enforce_loan_covenants(
+    env: &Env,
+    loan_id: u64,
+) -> Result<Option<LoanCovenantStatus>, ContractError> {
+    if !env.storage().persistent().has(&DataKey::LoanCovenantConfig(loan_id)) {
+        return Ok(None);
+    }
+    monitor_loan_covenants(env, loan_id).map(Some)
+}
+
 /// Monitor loan covenants and return compliance status.
 ///
 /// This is the **active loan (per-period evaluation)** lifecycle stage. It checks every
@@ -160,7 +181,7 @@ pub fn monitor_loan_covenants(
     covenant_status.last_check_timestamp = current_time;
 
     // Get the active loan record for covenant verification
-    let _loan_record = get_active_loan_record(env, loan_id)?;
+    let _loan_record = load_loan(env, loan_id)?;
 
     // Check each covenant type
     for covenant_type in covenant_config.covenant_types.iter() {
@@ -210,12 +231,12 @@ fn check_ltv_covenant(
     status: &mut LoanCovenantStatus,
 ) -> Result<(), ContractError> {
     // Get loan amount and collateral value
-    let loan_record = get_active_loan_record(env, loan_id)?;
+    let loan_record = load_loan(env, loan_id)?;
 
     // Calculate LTV ratio: (loan_amount / collateral_value) * 10000
     // If LTV exceeds configured ratio, record breach
-    let current_ltv_bps = if loan_record.principal > 0 {
-        (loan_record.principal * 10_000) / loan_record.principal
+    let current_ltv_bps = if loan_record.amount > 0 {
+        (loan_record.amount * 10_000) / loan_record.amount
     } else {
         0
     };
@@ -253,13 +274,13 @@ fn check_dti_covenant(
 ) -> Result<(), ContractError> {
     // This would typically check borrower's total debt against income
     // For now, we verify the framework is in place
-    let loan_record = get_active_loan_record(env, loan_id)?;
+    let loan_record = load_loan(env, loan_id)?;
 
     // Placeholder: Assume borrower has income equal to 2x loan amount
     // In production, this would query an oracle or borrower profile
-    let estimated_income = loan_record.principal * 2;
+    let estimated_income = loan_record.amount * 2;
     let current_dti_bps = if estimated_income > 0 {
-        (loan_record.principal * 10_000) / estimated_income
+        (loan_record.amount * 10_000) / estimated_income
     } else {
         10_000
     };
@@ -291,18 +312,18 @@ fn check_payment_schedule_covenant(
     _config: &LoanCovenantConfig,
     status: &mut LoanCovenantStatus,
 ) -> Result<(), ContractError> {
-    let loan_record = get_active_loan_record(env, loan_id)?;
+    let loan_record = load_loan(env, loan_id)?;
     let current_time = env.ledger().timestamp();
 
     // Check if loan is overdue
-    if current_time > loan_record.maturity_timestamp {
+    if current_time > loan_record.deadline {
         record_covenant_breach(
             env,
             loan_id,
             CovenantType::PaymentSchedule,
             BreachSeverity::Critical,
             format_string(env, "Loan payment overdue"),
-            (current_time - loan_record.maturity_timestamp) as i128,
+            (current_time - loan_record.deadline) as i128,
             0,
             status,
         )?;
@@ -326,7 +347,7 @@ fn check_activity_covenant(
 ) -> Result<(), ContractError> {
     // Placeholder: In production, this would check transaction volume
     // from payment history or external activity source
-    let loan_record = get_active_loan_record(env, loan_id)?;
+    let loan_record = load_loan(env, loan_id)?;
 
     // Count payments made on this loan
     let payment_history: Vec<crate::types::PaymentRecord> = env
@@ -364,12 +385,12 @@ fn check_collateral_covenant(
     config: &LoanCovenantConfig,
     status: &mut LoanCovenantStatus,
 ) -> Result<(), ContractError> {
-    let loan_record = get_active_loan_record(env, loan_id)?;
+    let loan_record = load_loan(env, loan_id)?;
 
     // Placeholder: Check collateral value against maintenance threshold
     // In production, this would query an oracle for current collateral value
-    let collateral_value = loan_record.principal * 2; // Assume 2x collateral
-    let maintenance_threshold = (loan_record.principal * config.collateral_maintenance_bps as i128) / 10_000;
+    let collateral_value = loan_record.amount * 2; // Assume 2x collateral
+    let maintenance_threshold = (loan_record.amount * config.collateral_maintenance_bps as i128) / 10_000;
 
     if collateral_value < maintenance_threshold {
         record_covenant_breach(
@@ -407,7 +428,7 @@ fn check_cross_default_covenant(
     // Actual cross-default detection happens in issue #1195
 
     env.events().publish(
-        (symbol_short!("cov"), symbol_short!("cross_check")),
+        (symbol_short!("cov"), symbol_short!("cross_chk")),
         (loan_id, "Cross-default check performed"),
     );
 
@@ -530,7 +551,7 @@ pub fn get_covenant_status(
 
 /// Helper function to format strings (workaround for soroban_sdk string handling)
 fn format_string(env: &Env, msg: &str) -> SorobanString {
-    SorobanString::from_slice(env, msg.as_bytes())
+    SorobanString::from_slice(env, msg)
 }
 
 #[cfg(test)]

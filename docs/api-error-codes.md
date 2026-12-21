@@ -250,3 +250,15 @@ Four pairs of `ContractError` variants shared a numeric code, so clients and the
 > [!IMPORTANT]
 > **Migration note**: integrators that match on these codes must update. Treat 187 as `StakingPoolNotFound` and 274 as `AppealAlreadyPending`; 221 as `RefinanceLimitExceeded` and 271 as `InsuranceContributionTooLarge`; 266 as `CooldownBypassReasonTooLong` and 272 as `StakeNotUnlocked`; 270 as `NotImplemented` and 273 as `NotEligibleYet`. A unit test now asserts that every `ContractError` discriminant is unique.
 
+## Proof-of-work Code Reassignment (Issue #2272)
+
+The proof-of-work variants were first numbered 271, 272 and 273, which the #2330 fix had already given to `InsuranceContributionTooLarge`, `StakeNotUnlocked` and `NotEligibleYet`. They now use codes that were previously unused:
+
+| Variant | Code |
+|---------|------|
+| `InvalidDifficulty` | 296 |
+| `NonceAlreadyUsed` | 297 |
+| `InsufficientProofOfWork` | 298 |
+
+Integrators must not treat 271–273 as proof-of-work errors.
+

@@ -58,7 +58,7 @@ mod timelock_safety_tests {
 
         // Setup: create vouch and loan
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Initial state: no loan exists (unlocked)
         let loan_before = s.client.get_loan(&borrower);
@@ -86,7 +86,7 @@ mod timelock_safety_tests {
         let voucher = Address::generate(&s.env);
 
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Request a loan
         s.client.request_loan(
@@ -116,7 +116,7 @@ mod timelock_safety_tests {
         let voucher = Address::generate(&s.env);
 
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Create initial loan
         s.client.request_loan(
@@ -167,9 +167,9 @@ mod timelock_safety_tests {
         token_client.mint(&voucher2, &20_000_000);
         token_client.mint(&voucher3, &20_000_000);
 
-        s.client.vouch(&voucher1, &borrower1, &20_000_000, &s.token, &None);
-        s.client.vouch(&voucher2, &borrower2, &20_000_000, &s.token, &None);
-        s.client.vouch(&voucher3, &borrower3, &20_000_000, &s.token, &None);
+        s.client.vouch(&voucher1, &borrower1, &20_000_000, &s.token);
+        s.client.vouch(&voucher2, &borrower2, &20_000_000, &s.token);
+        s.client.vouch(&voucher3, &borrower3, &20_000_000, &s.token);
 
         // Create loans simultaneously
         s.client.request_loan(
@@ -217,7 +217,7 @@ mod timelock_safety_tests {
         token_client.mint(&voucher, &10_000_000);
         token_client.mint(&borrower, &5_000_000);
 
-        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token, &None);
+        s.client.vouch(&voucher, &borrower, &10_000_000, &s.token);
 
         // Create and repay loan
         s.client.request_loan(

@@ -28,7 +28,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/curl-opts.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-WASM_PATH="$PROJECT_ROOT/target/wasm32-unknown-unknown/release/quorum_credit.wasm"
+WASM_PATH="$PROJECT_ROOT/target/wasm32v1-none/release/quorum_credit.wasm"
 
 PASS=0
 FAIL=0
@@ -84,7 +84,7 @@ echo ""
 # ── Step 1: Build WASM ────────────────────────────────────────────────────────
 
 echo "--- Step 1: Build WASM ---"
-(cd "$PROJECT_ROOT" && cargo build --target wasm32-unknown-unknown --release --quiet)
+(cd "$PROJECT_ROOT" && cargo build --target wasm32v1-none --release --quiet)
 if [ -f "$WASM_PATH" ]; then
     pass "Step 1: WASM built at $WASM_PATH"
 else

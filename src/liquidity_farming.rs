@@ -1,20 +1,25 @@
 //! Liquidity Farming Module
 //!
-//! Implements liquidity mining rewards for LP providers who contribute
-//! liquidity to the protocol's loan pools. Rewards are distributed based
-//! on stake duration, amount, and pool tier.
+//! Issue #978: Reward LP providers.
 //!
-//! Issue #978: Reward LP providers
+//! ## Accounting model
 //!
-//! Key features:
-//! - Multi-tier liquidity farming with tiered reward rates
-//! - Time-weighted average liquidity calculations
-//! - Seasonal reward multipliers
-//! - Claim and compounding mechanics
+//! This follows `staking_pool.rs`: each pool keeps a cumulative
+//! reward-per-token accumulator (scaled by `YIELD_PER_TOKEN_PRECISION`), and a
+//! position banks `(accumulator - snapshot) * amount` whenever it changes.
+//!
+//! The one difference is the source of rewards. Staking pools are credited by
+//! `distribute_yield` from the protocol yield reserve; farm pools emit at
+//! `reward_rate` per second (times the season multiplier) out of a budget
+//! deposited with `fund_farm_rewards`. Emission stops when the budget runs out,
+//! so farming never pays out tokens that belong to vouchers or other pools.
 
 use crate::errors::ContractError;
-use crate::helpers::require_admin_approval;
-use crate::types::DataKey;
+use crate::helpers::{require_admin_approval, require_allowed_token, require_not_paused};
+use crate::types::{
+    DataKey, PERSISTENT_TTL_TARGET_LEDGERS, PERSISTENT_TTL_THRESHOLD_LEDGERS,
+    YIELD_PER_TOKEN_PRECISION,
+};
 use soroban_sdk::{contracttype, token, Address, Env, Vec};
 
 /// Liquidity farming pool for a token
@@ -25,13 +30,18 @@ pub struct LiquidityFarmPool {
     pub pool_id: u64,
     /// Token being farmed (the LP token deposited via `add_liquidity`)
     pub token: Address,
-    /// Token paid out as farming rewards. Rewards are drawn from the contract's
-    /// balance of this token, which acts as the funded reward reserve.
+    /// Token paid out as farming rewards, from the funded budget.
     pub reward_token: Address,
     /// Total liquidity in pool
     pub total_liquidity: i128,
-    /// Total reward tokens allocated
+    /// Total reward tokens ever funded
     pub total_rewards: i128,
+    /// Funded rewards not yet emitted
+    pub unallocated_rewards: i128,
+    /// Cumulative reward per staked stroop, scaled
+    pub reward_per_token_scaled: i128,
+    /// Last time the accumulator was advanced
+    pub last_update_time: u64,
     /// Rewards per unit time (per second)
     pub reward_rate: i128,
     /// Pool creation timestamp
@@ -56,21 +66,12 @@ pub struct FarmingPosition {
     pub liquidity_amount: i128,
     /// When the position was opened
     pub stake_timestamp: u64,
-    /// Last time rewards were claimed
-    pub last_claim_time: u64,
+    /// Pool accumulator value when this position was last banked
+    pub reward_snapshot_scaled: i128,
     /// Accumulated unclaimed rewards
     pub pending_rewards: i128,
     /// Total rewards claimed all-time
     pub total_rewards_claimed: i128,
-}
-
-/// Time-weighted reward calculation snapshot
-#[contracttype]
-#[derive(Clone, Copy)]
-struct RewardSnapshot {
-    timestamp: u64,
-    liquidity_amount: i128,
-    accumulated_reward_per_unit: i128,
 }
 
 /// Seasonal reward configuration
@@ -84,6 +85,110 @@ pub struct SeasonConfig {
     pub total_allocation: i128,
 }
 
+fn load_pool(env: &Env, pool_id: u64) -> Result<LiquidityFarmPool, ContractError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::FarmPool(pool_id))
+        .ok_or(ContractError::StakingPoolNotFound)
+}
+
+fn load_position(
+    env: &Env,
+    pool_id: u64,
+    lp_provider: &Address,
+) -> Result<FarmingPosition, ContractError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::FarmingPosition(pool_id, lp_provider.clone()))
+        .ok_or(ContractError::InvalidAmount)
+}
+
+fn save_pool(env: &Env, pool: &LiquidityFarmPool) {
+    let key = DataKey::FarmPool(pool.pool_id);
+    env.storage().persistent().set(&key, pool);
+    env.storage().persistent().extend_ttl(
+        &key,
+        PERSISTENT_TTL_THRESHOLD_LEDGERS,
+        PERSISTENT_TTL_TARGET_LEDGERS,
+    );
+}
+
+fn save_position(env: &Env, position: &FarmingPosition) {
+    let key = DataKey::FarmingPosition(position.pool_id, position.lp_provider.clone());
+    env.storage().persistent().set(&key, position);
+    env.storage().persistent().extend_ttl(
+        &key,
+        PERSISTENT_TTL_THRESHOLD_LEDGERS,
+        PERSISTENT_TTL_TARGET_LEDGERS,
+    );
+}
+
+/// Emit rewards for the time since the last update into the accumulator.
+///
+/// Must run before anything changes `total_liquidity`, `reward_rate`,
+/// `season_multiplier` or the budget, so changes never apply retroactively.
+fn update_pool(env: &Env, pool: &mut LiquidityFarmPool) -> Result<(), ContractError> {
+    let now = env.ledger().timestamp();
+    let elapsed = now.saturating_sub(pool.last_update_time) as i128;
+    pool.last_update_time = now;
+
+    if elapsed == 0 || pool.total_liquidity <= 0 || pool.unallocated_rewards <= 0 {
+        return Ok(());
+    }
+
+    let emission = pool
+        .reward_rate
+        .saturating_mul(elapsed)
+        .saturating_mul(pool.season_multiplier as i128)
+        / 1000;
+    let emission = emission.min(pool.unallocated_rewards);
+
+    // Rounded down as in the staking pool; the remainder stays in the budget.
+    let delta = emission
+        .checked_mul(YIELD_PER_TOKEN_PRECISION)
+        .ok_or(ContractError::ArithmeticOverflow)?
+        / pool.total_liquidity;
+    let distributed = delta
+        .checked_mul(pool.total_liquidity)
+        .ok_or(ContractError::ArithmeticOverflow)?
+        / YIELD_PER_TOKEN_PRECISION;
+
+    pool.reward_per_token_scaled = pool
+        .reward_per_token_scaled
+        .checked_add(delta)
+        .ok_or(ContractError::ArithmeticOverflow)?;
+    pool.unallocated_rewards -= distributed;
+
+    Ok(())
+}
+
+/// Bank a position's accrued rewards into `pending_rewards`.
+fn harvest(
+    pool: &LiquidityFarmPool,
+    position: &mut FarmingPosition,
+) -> Result<(), ContractError> {
+    let accrued = (pool.reward_per_token_scaled - position.reward_snapshot_scaled)
+        .checked_mul(position.liquidity_amount)
+        .ok_or(ContractError::ArithmeticOverflow)?
+        / YIELD_PER_TOKEN_PRECISION;
+    position.pending_rewards = position.pending_rewards.saturating_add(accrued);
+    position.reward_snapshot_scaled = pool.reward_per_token_scaled;
+    Ok(())
+}
+
+fn next_pool_id(env: &Env) -> u64 {
+    let id: u64 = env
+        .storage()
+        .persistent()
+        .get(&DataKey::FarmPoolCounter)
+        .unwrap_or(0u64)
+        + 1;
+    env.storage()
+        .persistent()
+        .set(&DataKey::FarmPoolCounter, &id);
+    id
+}
+
 /// Create a new liquidity farming pool
 pub fn create_farm_pool(
     env: Env,
@@ -92,33 +197,72 @@ pub fn create_farm_pool(
     reward_token: Address,
     initial_reward_rate: i128,
 ) -> Result<u64, ContractError> {
+    require_not_paused(&env)?;
     require_admin_approval(&env, &admin_signers);
+    require_allowed_token(&env, &token)?;
+    require_allowed_token(&env, &reward_token)?;
 
     if initial_reward_rate <= 0 {
         return Err(ContractError::InvalidAmount);
     }
 
-    // Generate pool ID (timestamp-based)
-    let pool_id = env.ledger().timestamp() as u64;
+    let pool_id = next_pool_id(&env);
+    let now = env.ledger().timestamp();
 
-    let pool = LiquidityFarmPool {
-        pool_id,
-        token,
-        reward_token,
-        total_liquidity: 0,
-        total_rewards: 0,
-        reward_rate: initial_reward_rate,
-        created_at: env.ledger().timestamp(),
-        current_season: 1,
-        season_multiplier: 1000, // 1x multiplier
-        active: true,
-    };
-
-    env.storage()
-        .persistent()
-        .set(&DataKey::FarmPool(pool_id), &pool);
+    save_pool(
+        &env,
+        &LiquidityFarmPool {
+            pool_id,
+            token,
+            reward_token,
+            total_liquidity: 0,
+            total_rewards: 0,
+            unallocated_rewards: 0,
+            reward_per_token_scaled: 0,
+            last_update_time: now,
+            reward_rate: initial_reward_rate,
+            created_at: now,
+            current_season: 1,
+            season_multiplier: 1000, // 1x multiplier
+            active: true,
+        },
+    );
 
     Ok(pool_id)
+}
+
+/// Deposit reward tokens into a pool's budget.
+pub fn fund_farm_rewards(
+    env: Env,
+    funder: Address,
+    pool_id: u64,
+    amount: i128,
+) -> Result<(), ContractError> {
+    funder.require_auth();
+    require_not_paused(&env)?;
+
+    if amount <= 0 {
+        return Err(ContractError::InvalidAmount);
+    }
+
+    let mut pool = load_pool(&env, pool_id)?;
+    if !pool.active {
+        return Err(ContractError::StakingPoolNotActive);
+    }
+    // Time before this deposit is not paid from it.
+    update_pool(&env, &mut pool)?;
+
+    token::Client::new(&env, &pool.reward_token).transfer(
+        &funder,
+        &env.current_contract_address(),
+        &amount,
+    );
+
+    pool.total_rewards = pool.total_rewards.saturating_add(amount);
+    pool.unallocated_rewards = pool.unallocated_rewards.saturating_add(amount);
+    save_pool(&env, &pool);
+
+    Ok(())
 }
 
 /// Add liquidity to a farming pool and start earning rewards
@@ -129,45 +273,29 @@ pub fn add_liquidity(
     liquidity_amount: i128,
 ) -> Result<(), ContractError> {
     lp_provider.require_auth();
+    require_not_paused(&env)?;
 
     if liquidity_amount <= 0 {
         return Err(ContractError::InvalidAmount);
     }
 
-    let mut pool: LiquidityFarmPool = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmPool(pool_id))
-        .ok_or(ContractError::InvalidAmount)?;
-
+    let mut pool = load_pool(&env, pool_id)?;
     if !pool.active {
-        return Err(ContractError::ContractPaused);
+        return Err(ContractError::StakingPoolNotActive);
     }
+    update_pool(&env, &mut pool)?;
 
-    let now = env.ledger().timestamp();
-
-    // Check if position already exists
-    let existing_position: Option<FarmingPosition> = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmingPosition(pool_id, lp_provider.clone()));
-
-    let mut position = if let Some(mut pos) = existing_position {
-        // Claim pending rewards first
-        claim_farming_rewards_internal(&env, &mut pos, &pool, now)?;
-        pos.liquidity_amount = pos.liquidity_amount.saturating_add(liquidity_amount);
-        pos
-    } else {
-        FarmingPosition {
+    let mut position =
+        load_position(&env, pool_id, &lp_provider).unwrap_or_else(|_| FarmingPosition {
             lp_provider: lp_provider.clone(),
             pool_id,
-            liquidity_amount,
-            stake_timestamp: now,
-            last_claim_time: now,
+            liquidity_amount: 0,
+            stake_timestamp: env.ledger().timestamp(),
+            reward_snapshot_scaled: pool.reward_per_token_scaled,
             pending_rewards: 0,
             total_rewards_claimed: 0,
-        }
-    };
+        });
+    harvest(&pool, &mut position)?;
 
     // Pull the LP tokens into the contract before recording the deposit.
     token::Client::new(&env, &pool.token).transfer(
@@ -176,20 +304,15 @@ pub fn add_liquidity(
         &liquidity_amount,
     );
 
-    // Update pool totals
+    position.liquidity_amount = position.liquidity_amount.saturating_add(liquidity_amount);
     pool.total_liquidity = pool.total_liquidity.saturating_add(liquidity_amount);
-
-    env.storage()
-        .persistent()
-        .set(&DataKey::FarmPool(pool_id), &pool);
-    env.storage()
-        .persistent()
-        .set(&DataKey::FarmingPosition(pool_id, lp_provider), &position);
+    save_pool(&env, &pool);
+    save_position(&env, &position);
 
     Ok(())
 }
 
-/// Remove liquidity from a farming pool
+/// Remove liquidity from a farming pool. Unclaimed rewards stay claimable.
 pub fn remove_liquidity(
     env: Env,
     lp_provider: Address,
@@ -197,36 +320,23 @@ pub fn remove_liquidity(
     amount_to_withdraw: i128,
 ) -> Result<(), ContractError> {
     lp_provider.require_auth();
+    require_not_paused(&env)?;
 
     if amount_to_withdraw <= 0 {
         return Err(ContractError::InvalidAmount);
     }
 
-    let mut pool: LiquidityFarmPool = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmPool(pool_id))
-        .ok_or(ContractError::InvalidAmount)?;
-
-    let mut position: FarmingPosition = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmingPosition(pool_id, lp_provider.clone()))
-        .ok_or(ContractError::InvalidAmount)?;
+    let mut pool = load_pool(&env, pool_id)?;
+    let mut position = load_position(&env, pool_id, &lp_provider)?;
 
     if amount_to_withdraw > position.liquidity_amount {
         return Err(ContractError::InsufficientFunds);
     }
 
-    let now = env.ledger().timestamp();
+    update_pool(&env, &mut pool)?;
+    harvest(&pool, &mut position)?;
 
-    // Claim pending rewards first
-    claim_farming_rewards_internal(&env, &mut position, &pool, now)?;
-
-    // Update position
-    position.liquidity_amount = position.liquidity_amount.saturating_sub(amount_to_withdraw);
-
-    // Update pool
+    position.liquidity_amount -= amount_to_withdraw;
     pool.total_liquidity = pool.total_liquidity.saturating_sub(amount_to_withdraw);
 
     // Return the LP tokens before recording the withdrawal.
@@ -236,16 +346,10 @@ pub fn remove_liquidity(
         &amount_to_withdraw,
     );
 
-    env.storage()
-        .persistent()
-        .set(&DataKey::FarmPool(pool_id), &pool);
-
-    if position.liquidity_amount > 0 {
-        env.storage()
-            .persistent()
-            .set(&DataKey::FarmingPosition(pool_id, lp_provider), &position);
+    save_pool(&env, &pool);
+    if position.liquidity_amount > 0 || position.pending_rewards > 0 {
+        save_position(&env, &position);
     } else {
-        // Remove position if no liquidity left
         env.storage()
             .persistent()
             .remove(&DataKey::FarmingPosition(pool_id, lp_provider));
@@ -261,30 +365,18 @@ pub fn claim_farming_rewards(
     pool_id: u64,
 ) -> Result<i128, ContractError> {
     lp_provider.require_auth();
+    require_not_paused(&env)?;
 
-    let pool: LiquidityFarmPool = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmPool(pool_id))
-        .ok_or(ContractError::InvalidAmount)?;
-
-    let mut position: FarmingPosition = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmingPosition(pool_id, lp_provider.clone()))
-        .ok_or(ContractError::InvalidAmount)?;
-
-    let now = env.ledger().timestamp();
-
-    claim_farming_rewards_internal(&env, &mut position, &pool, now)?;
+    let mut pool = load_pool(&env, pool_id)?;
+    let mut position = load_position(&env, pool_id, &lp_provider)?;
+    update_pool(&env, &mut pool)?;
+    harvest(&pool, &mut position)?;
 
     let claimed = position.pending_rewards;
-
     position.pending_rewards = 0;
     position.total_rewards_claimed = position.total_rewards_claimed.saturating_add(claimed);
 
     if claimed > 0 {
-        // Pay the rewards out of the contract's funded reward reserve.
         token::Client::new(&env, &pool.reward_token).transfer(
             &env.current_contract_address(),
             &lp_provider,
@@ -292,87 +384,42 @@ pub fn claim_farming_rewards(
         );
     }
 
-    env.storage()
-        .persistent()
-        .set(&DataKey::FarmingPosition(pool_id, lp_provider), &position);
+    save_pool(&env, &pool);
+    save_position(&env, &position);
 
     Ok(claimed)
 }
 
-/// Internal: Calculate and update pending rewards
-fn claim_farming_rewards_internal(
-    env: &Env,
-    position: &mut FarmingPosition,
-    pool: &LiquidityFarmPool,
-    now: u64,
-) -> Result<(), ContractError> {
-    // Calculate time elapsed since last claim
-    let time_elapsed = now.saturating_sub(position.last_claim_time);
-
-    if time_elapsed == 0 {
-        return Ok(());
-    }
-
-    // Calculate rewards = reward_rate * time_elapsed * (liquidity / total_liquidity) * season_multiplier
-    let reward_allocation = if pool.total_liquidity > 0 {
-        let base_reward = pool.reward_rate * time_elapsed as i128;
-        let share = (base_reward * position.liquidity_amount) / pool.total_liquidity;
-        (share * pool.season_multiplier as i128) / 1000
-    } else {
-        0
-    };
-
-    position.pending_rewards = position.pending_rewards.saturating_add(reward_allocation);
-    position.last_claim_time = now;
-
-    Ok(())
-}
-
-/// Compound rewards (claim and auto-reinvest into the pool)
+/// Reinvest pending rewards as liquidity. Only possible when the pool pays
+/// rewards in the same token it accepts.
 pub fn compound_rewards(
     env: Env,
     lp_provider: Address,
     pool_id: u64,
 ) -> Result<(), ContractError> {
     lp_provider.require_auth();
+    require_not_paused(&env)?;
 
-    let mut pool: LiquidityFarmPool = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmPool(pool_id))
-        .ok_or(ContractError::InvalidAmount)?;
-
-    let mut position: FarmingPosition = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmingPosition(pool_id, lp_provider.clone()))
-        .ok_or(ContractError::InvalidAmount)?;
-
-    let now = env.ledger().timestamp();
-
-    // Calculate pending rewards
-    claim_farming_rewards_internal(&env, &mut position, &pool, now)?;
-
-    let compound_amount = position.pending_rewards;
-
-    if compound_amount <= 0 {
-        return Ok(());
+    let mut pool = load_pool(&env, pool_id)?;
+    if pool.reward_token != pool.token {
+        return Err(ContractError::InvalidToken);
     }
+    if !pool.active {
+        return Err(ContractError::StakingPoolNotActive);
+    }
+    let mut position = load_position(&env, pool_id, &lp_provider)?;
+    update_pool(&env, &mut pool)?;
+    harvest(&pool, &mut position)?;
 
-    // Add rewards back as liquidity
-    position.liquidity_amount = position.liquidity_amount.saturating_add(compound_amount);
+    // The rewards are already held by the contract, so no transfer is needed.
+    let amount = position.pending_rewards;
+    position.liquidity_amount = position.liquidity_amount.saturating_add(amount);
     position.pending_rewards = 0;
-    position.total_rewards_claimed = position.total_rewards_claimed.saturating_add(compound_amount);
+    position.total_rewards_claimed = position.total_rewards_claimed.saturating_add(amount);
+    pool.total_liquidity = pool.total_liquidity.saturating_add(amount);
 
-    // Update pool
-    pool.total_liquidity = pool.total_liquidity.saturating_add(compound_amount);
-
-    env.storage()
-        .persistent()
-        .set(&DataKey::FarmPool(pool_id), &pool);
-    env.storage()
-        .persistent()
-        .set(&DataKey::FarmingPosition(pool_id, lp_provider), &position);
+    save_pool(&env, &pool);
+    save_position(&env, &position);
 
     Ok(())
 }
@@ -384,23 +431,17 @@ pub fn set_pool_reward_rate(
     pool_id: u64,
     new_reward_rate: i128,
 ) -> Result<(), ContractError> {
+    require_not_paused(&env)?;
     require_admin_approval(&env, &admin_signers);
 
     if new_reward_rate < 0 {
         return Err(ContractError::InvalidAmount);
     }
 
-    let mut pool: LiquidityFarmPool = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmPool(pool_id))
-        .ok_or(ContractError::InvalidAmount)?;
-
+    let mut pool = load_pool(&env, pool_id)?;
+    update_pool(&env, &mut pool)?;
     pool.reward_rate = new_reward_rate;
-
-    env.storage()
-        .persistent()
-        .set(&DataKey::FarmPool(pool_id), &pool);
+    save_pool(&env, &pool);
 
     Ok(())
 }
@@ -412,23 +453,17 @@ pub fn set_seasonal_multiplier(
     pool_id: u64,
     multiplier: u32,
 ) -> Result<(), ContractError> {
+    require_not_paused(&env)?;
     require_admin_approval(&env, &admin_signers);
 
     if multiplier == 0 {
         return Err(ContractError::InvalidAmount);
     }
 
-    let mut pool: LiquidityFarmPool = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmPool(pool_id))
-        .ok_or(ContractError::InvalidAmount)?;
-
+    let mut pool = load_pool(&env, pool_id)?;
+    update_pool(&env, &mut pool)?;
     pool.season_multiplier = multiplier;
-
-    env.storage()
-        .persistent()
-        .set(&DataKey::FarmPool(pool_id), &pool);
+    save_pool(&env, &pool);
 
     Ok(())
 }
@@ -439,18 +474,12 @@ pub fn get_farming_position(
     pool_id: u64,
     lp_provider: Address,
 ) -> Result<FarmingPosition, ContractError> {
-    env.storage()
-        .persistent()
-        .get(&DataKey::FarmingPosition(pool_id, lp_provider))
-        .ok_or(ContractError::InvalidAmount)
+    load_position(&env, pool_id, &lp_provider)
 }
 
 /// Query a farm pool
 pub fn get_farm_pool(env: Env, pool_id: u64) -> Result<LiquidityFarmPool, ContractError> {
-    env.storage()
-        .persistent()
-        .get(&DataKey::FarmPool(pool_id))
-        .ok_or(ContractError::InvalidAmount)
+    load_pool(&env, pool_id)
 }
 
 /// Calculate current pending rewards for a position (without claiming)
@@ -459,30 +488,11 @@ pub fn calculate_pending_rewards(
     pool_id: u64,
     lp_provider: Address,
 ) -> Result<i128, ContractError> {
-    let pool: LiquidityFarmPool = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmPool(pool_id))
-        .ok_or(ContractError::InvalidAmount)?;
-
-    let position: FarmingPosition = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmingPosition(pool_id, lp_provider))
-        .ok_or(ContractError::InvalidAmount)?;
-
-    let now = env.ledger().timestamp();
-    let time_elapsed = now.saturating_sub(position.last_claim_time);
-
-    if time_elapsed == 0 || pool.total_liquidity == 0 {
-        return Ok(position.pending_rewards);
-    }
-
-    let base_reward = pool.reward_rate * time_elapsed as i128;
-    let share = (base_reward * position.liquidity_amount) / pool.total_liquidity;
-    let accrued = (share * pool.season_multiplier as i128) / 1000;
-
-    Ok(position.pending_rewards + accrued)
+    let mut pool = load_pool(&env, pool_id)?;
+    let mut position = load_position(&env, pool_id, &lp_provider)?;
+    update_pool(&env, &mut pool)?;
+    harvest(&pool, &mut position)?;
+    Ok(position.pending_rewards)
 }
 
 /// Admin: Disable a farm pool (prevents new deposits)
@@ -493,17 +503,9 @@ pub fn deactivate_farm_pool(
 ) -> Result<(), ContractError> {
     require_admin_approval(&env, &admin_signers);
 
-    let mut pool: LiquidityFarmPool = env
-        .storage()
-        .persistent()
-        .get(&DataKey::FarmPool(pool_id))
-        .ok_or(ContractError::InvalidAmount)?;
-
+    let mut pool = load_pool(&env, pool_id)?;
     pool.active = false;
-
-    env.storage()
-        .persistent()
-        .set(&DataKey::FarmPool(pool_id), &pool);
+    save_pool(&env, &pool);
 
     Ok(())
 }

@@ -1,272 +1,192 @@
-//! Tests for Liquidity Farming Module (Issue #978)
-//!
-//! Tests for pool creation, liquidity provision, reward calculation, and compounding.
+//! Issues #978 and #2268: liquidity farming through the contract ABI.
+#![cfg(test)]
 
-#[cfg(test)]
-mod tests {
-    use crate::liquidity_farming::*;
+use crate::errors::ContractError;
+use crate::{QuorumCreditContract, QuorumCreditContractClient};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    token::{Client as TokenClient, StellarAssetClient},
+    Address, Env, Vec,
+};
 
-    #[test]
-    fn test_create_farm_pool() {
-        // Test farm pool creation with valid reward rate
-        // Should initialize pool with correct parameters
-        
-        assert!(true); // Placeholder
+struct Fixture {
+    env: Env,
+    client: QuorumCreditContractClient<'static>,
+    contract_id: Address,
+    admins: Vec<Address>,
+    lp_token: Address,
+    reward_token: Address,
+}
+
+fn setup() -> Fixture {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let admins = Vec::from_array(&env, [admin.clone()]);
+    let lp_token = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let reward_token = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let contract_id = env.register(QuorumCreditContract, ());
+    let client = QuorumCreditContractClient::new(&env, &contract_id);
+    client.initialize(&admin, &admins, &1, &lp_token);
+    client.add_allowed_token(&admins, &reward_token);
+    env.ledger().with_mut(|l| l.timestamp = 1_000);
+
+    Fixture { env, client, contract_id, admins, lp_token, reward_token }
+}
+
+impl Fixture {
+    /// A pool emitting 1 reward unit per second, funded with `budget`.
+    fn pool(&self, reward_token: &Address, budget: i128) -> u64 {
+        let id = self
+            .client
+            .create_farm_pool(&self.admins, &self.lp_token, reward_token, &1);
+        let funder = Address::generate(&self.env);
+        StellarAssetClient::new(&self.env, reward_token).mint(&funder, &budget);
+        self.client.fund_farm_rewards(&funder, &id, &budget);
+        id
     }
 
-    #[test]
-    fn test_add_liquidity_to_pool() {
-        // Test that LPs can add liquidity to a pool
-        // Should update pool totals and create farming position
-        
-        assert!(true); // Placeholder
+    fn lp(&self, pool_id: u64, amount: i128) -> Address {
+        let lp = Address::generate(&self.env);
+        StellarAssetClient::new(&self.env, &self.lp_token).mint(&lp, &amount);
+        self.client.add_liquidity(&lp, &pool_id, &amount);
+        lp
     }
 
-    #[test]
-    fn test_cannot_add_negative_liquidity() {
-        // Test that negative or zero liquidity amounts are rejected
-        
-        assert!(true); // Placeholder
+    fn at(&self, timestamp: u64) {
+        self.env.ledger().with_mut(|l| l.timestamp = timestamp);
     }
 
-    #[test]
-    fn test_cannot_add_to_inactive_pool() {
-        // Test that liquidity cannot be added to deactivated pools
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_remove_liquidity() {
-        // Test that LPs can withdraw liquidity from pools
-        // Should decrease pool total and position balance
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_cannot_remove_more_than_staked() {
-        // Test that removal amount cannot exceed staked liquidity
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_reward_calculation_time_weighted() {
-        // Test that rewards are calculated as time-weighted: 
-        // reward = reward_rate * time_elapsed * (liquidity / total_liquidity)
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_seasonal_reward_multiplier() {
-        // Test that seasonal multiplier correctly scales rewards
-        // multiplier = 1000 for 1x, 2000 for 2x, etc.
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_claim_farming_rewards() {
-        // Test that accumulated rewards can be claimed
-        // Should reset pending_rewards and update total_claimed
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_compound_rewards() {
-        // Test that rewards can be auto-compounded into liquidity
-        // Should add rewards to position liquidity and pool total
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_multiple_positions_in_pool() {
-        // Test that multiple LPs can have positions in the same pool
-        // Rewards should be correctly allocated based on share
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_set_pool_reward_rate() {
-        // Test that admin can update pool reward rate
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_set_seasonal_multiplier() {
-        // Test that admin can update seasonal multiplier
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_calculate_pending_rewards_without_claim() {
-        // Test querying pending rewards without actually claiming them
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_deactivate_farm_pool() {
-        // Test that admin can deactivate pool to prevent new deposits
-        // Existing positions should still be able to claim/remove
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_remove_position_when_zero_liquidity() {
-        // Test that position is cleaned up when liquidity reaches zero
-        
-        assert!(true); // Placeholder
-    }
-
-    #[test]
-    fn test_reward_accumulation_without_claiming() {
-        // Test that rewards continue to accumulate even if not claimed
-        
-        assert!(true); // Placeholder
+    fn balance(&self, token: &Address, who: &Address) -> i128 {
+        TokenClient::new(&self.env, token).balance(who)
     }
 }
 
-// ── Issue #2059: LP and reward tokens must actually move ─────────────────────
+#[test]
+fn test_pool_ids_are_unique_within_one_ledger() {
+    let f = setup();
+    let first = f.pool(&f.reward_token, 10);
+    let second = f.pool(&f.reward_token, 10);
+    assert_ne!(first, second);
+}
 
-#[cfg(test)]
-mod token_transfer_tests {
-    use crate::liquidity_farming;
-    use crate::{QuorumCreditContract, QuorumCreditContractClient};
-    use soroban_sdk::{
-        testutils::Address as _,
-        token::{Client as TokenClient, StellarAssetClient},
-        Address, Env, Vec,
-    };
+#[test]
+fn test_deposit_and_withdrawal_move_lp_tokens() {
+    let f = setup();
+    let pool = f.pool(&f.reward_token, 1_000);
+    let lp = f.lp(pool, 400);
+    assert_eq!(f.balance(&f.lp_token, &f.contract_id), 400);
 
-    struct Fixture {
-        env: Env,
-        contract_id: Address,
-        lp_token: Address,
-        reward_token: Address,
-        pool_id: u64,
-    }
+    f.client.remove_liquidity(&lp, &pool, &150);
 
-    /// Deploys the contract, creates a farm pool that pays `reward_token` for
-    /// `lp_token` deposits, and returns the fixture.
-    fn setup() -> Fixture {
-        let env = Env::default();
-        env.mock_all_auths();
+    assert_eq!(f.balance(&f.lp_token, &lp), 150);
+    assert_eq!(f.balance(&f.lp_token, &f.contract_id), 250);
+    assert_eq!(
+        f.client.try_remove_liquidity(&lp, &pool, &251),
+        Err(Ok(ContractError::InsufficientFunds))
+    );
+}
 
-        let deployer = Address::generate(&env);
-        let admin = Address::generate(&env);
-        let lp_token = env
-            .register_stellar_asset_contract_v2(admin.clone())
-            .address();
-        let reward_token = env
-            .register_stellar_asset_contract_v2(admin.clone())
-            .address();
-        let contract_id = env.register_contract(None, QuorumCreditContract);
+#[test]
+fn test_rewards_follow_time_weighted_share_and_survive_full_withdrawal() {
+    let f = setup();
+    let pool = f.pool(&f.reward_token, 1_000);
+    let early = f.lp(pool, 1_000);
+    f.at(1_100);
+    let late = f.lp(pool, 1_000);
+    f.at(1_200);
+    f.client.remove_liquidity(&early, &pool, &1_000);
+    f.at(1_300);
 
-        let client = QuorumCreditContractClient::new(&env, &contract_id);
-        client.initialize(
-            &deployer,
-            &Vec::from_array(&env, [admin.clone()]),
-            &1u32,
-            &lp_token,
-        );
+    assert_eq!(f.client.calculate_pending_rewards(&pool, &early), 150);
+    assert_eq!(f.client.claim_farming_rewards(&early, &pool), 150);
+    assert_eq!(f.client.claim_farming_rewards(&late, &pool), 150);
+    assert_eq!(f.balance(&f.reward_token, &early), 150);
+}
 
-        env.ledger().with_mut(|li| li.timestamp = 1_000);
-        let signers = Vec::from_array(&env, [admin.clone()]);
-        // reward_rate = 1 reward unit per second.
-        let pool_id = env.as_contract(&contract_id, || {
-            liquidity_farming::create_farm_pool(
-                env.clone(),
-                signers,
-                lp_token.clone(),
-                reward_token.clone(),
-                1,
-            )
-            .unwrap()
-        });
+#[test]
+fn test_emission_stops_when_the_budget_is_spent() {
+    let f = setup();
+    let pool = f.pool(&f.reward_token, 40);
+    let lp = f.lp(pool, 1_000);
+    // Tokens held for other purposes must not be paid out as rewards.
+    StellarAssetClient::new(&f.env, &f.reward_token).mint(&f.contract_id, &1_000_000);
+    f.at(5_000);
 
-        Fixture {
-            env,
-            contract_id,
-            lp_token,
-            reward_token,
-            pool_id,
-        }
-    }
+    assert_eq!(f.client.claim_farming_rewards(&lp, &pool), 40);
+    assert_eq!(f.client.get_farm_pool(&pool).unallocated_rewards, 0);
+}
 
-    fn balance(env: &Env, token: &Address, who: &Address) -> i128 {
-        TokenClient::new(env, token).balance(who)
-    }
+#[test]
+fn test_rate_and_multiplier_changes_are_not_retroactive() {
+    let f = setup();
+    let pool = f.pool(&f.reward_token, 10_000);
+    let lp = f.lp(pool, 1_000);
+    f.at(1_100);
+    f.client.set_pool_reward_rate(&f.admins, &pool, &3);
+    f.at(1_200);
+    f.client.set_seasonal_multiplier(&f.admins, &pool, &2_000);
+    f.at(1_300);
 
-    #[test]
-    fn test_add_liquidity_transfers_lp_tokens_into_contract() {
-        let f = setup();
-        let lp = Address::generate(&f.env);
-        StellarAssetClient::new(&f.env, &f.lp_token).mint(&lp, &1_000);
+    assert_eq!(f.client.calculate_pending_rewards(&pool, &lp), 100 + 300 + 600);
+}
 
-        assert_eq!(balance(&f.env, &f.lp_token, &lp), 1_000);
-        assert_eq!(balance(&f.env, &f.lp_token, &f.contract_id), 0);
+#[test]
+fn test_compounding_over_two_periods() {
+    let f = setup();
+    let pool = f.pool(&f.lp_token, 10_000);
+    let compounder = f.lp(pool, 1_000);
+    let holder = f.lp(pool, 1_000);
 
-        f.env.as_contract(&f.contract_id, || {
-            liquidity_farming::add_liquidity(f.env.clone(), lp.clone(), f.pool_id, 400).unwrap();
-        });
+    // Period 1: 100 units split evenly.
+    f.at(1_100);
+    f.client.compound_rewards(&compounder, &pool);
+    assert_eq!(f.client.get_farming_position(&pool, &compounder).liquidity_amount, 1_050);
 
-        assert_eq!(balance(&f.env, &f.lp_token, &lp), 600);
-        assert_eq!(balance(&f.env, &f.lp_token, &f.contract_id), 400);
-    }
+    // Period 2: 205 units split 1_050 : 1_000.
+    f.at(1_305);
+    f.client.compound_rewards(&compounder, &pool);
 
-    #[test]
-    fn test_remove_liquidity_returns_lp_tokens_to_provider() {
-        let f = setup();
-        let lp = Address::generate(&f.env);
-        StellarAssetClient::new(&f.env, &f.lp_token).mint(&lp, &1_000);
+    let position = f.client.get_farming_position(&pool, &compounder);
+    assert_eq!(position.liquidity_amount, 1_155);
+    assert_eq!(position.total_rewards_claimed, 155);
+    assert_eq!(f.client.calculate_pending_rewards(&pool, &holder), 150);
+    assert_eq!(f.client.get_farm_pool(&pool).total_liquidity, 2_155);
 
-        f.env.as_contract(&f.contract_id, || {
-            liquidity_farming::add_liquidity(f.env.clone(), lp.clone(), f.pool_id, 400).unwrap();
-            liquidity_farming::remove_liquidity(f.env.clone(), lp.clone(), f.pool_id, 150)
-                .unwrap();
-        });
+    // The compounded principal is backed by the funded budget.
+    f.client.remove_liquidity(&compounder, &pool, &1_155);
+    assert_eq!(f.balance(&f.lp_token, &compounder), 1_155);
+}
 
-        assert_eq!(balance(&f.env, &f.lp_token, &lp), 750);
-        assert_eq!(balance(&f.env, &f.lp_token, &f.contract_id), 250);
-    }
+#[test]
+fn test_compounding_requires_matching_reward_token() {
+    let f = setup();
+    let pool = f.pool(&f.reward_token, 1_000);
+    let lp = f.lp(pool, 100);
 
-    #[test]
-    fn test_claim_farming_rewards_pays_from_reward_reserve() {
-        let f = setup();
-        let lp = Address::generate(&f.env);
-        StellarAssetClient::new(&f.env, &f.lp_token).mint(&lp, &1_000);
-        // Fund the reward reserve held by the contract.
-        StellarAssetClient::new(&f.env, &f.reward_token).mint(&f.contract_id, &1_000_000);
+    assert_eq!(
+        f.client.try_compound_rewards(&lp, &pool),
+        Err(Ok(ContractError::InvalidToken))
+    );
+}
 
-        f.env.as_contract(&f.contract_id, || {
-            liquidity_farming::add_liquidity(f.env.clone(), lp.clone(), f.pool_id, 1_000).unwrap();
-        });
+#[test]
+fn test_deactivated_pool_rejects_deposits_but_allows_exit() {
+    let f = setup();
+    let pool = f.pool(&f.reward_token, 1_000);
+    let lp = f.lp(pool, 100);
+    f.client.deactivate_farm_pool(&f.admins, &pool);
+    StellarAssetClient::new(&f.env, &f.lp_token).mint(&lp, &100);
 
-        // 100 seconds at 1 unit/second with the sole position owning all liquidity.
-        f.env.ledger().with_mut(|li| li.timestamp = 1_100);
-
-        let reserve_before = balance(&f.env, &f.reward_token, &f.contract_id);
-        let claimed = f.env.as_contract(&f.contract_id, || {
-            liquidity_farming::claim_farming_rewards(f.env.clone(), lp.clone(), f.pool_id)
-                .unwrap()
-        });
-
-        assert_eq!(claimed, 100);
-        assert_eq!(balance(&f.env, &f.reward_token, &lp), claimed);
-        assert_eq!(
-            balance(&f.env, &f.reward_token, &f.contract_id),
-            reserve_before - claimed
-        );
-        // The LP principal is untouched by a reward claim.
-        assert_eq!(balance(&f.env, &f.lp_token, &lp), 0);
-    }
+    assert_eq!(
+        f.client.try_add_liquidity(&lp, &pool, &100),
+        Err(Ok(ContractError::StakingPoolNotActive))
+    );
+    f.client.remove_liquidity(&lp, &pool, &100);
+    assert_eq!(f.balance(&f.lp_token, &lp), 200);
 }

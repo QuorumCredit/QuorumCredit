@@ -42,7 +42,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/curl-opts.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-WASM_PATH="$PROJECT_ROOT/target/wasm32-unknown-unknown/release/quorum_credit.wasm"
+WASM_PATH="$PROJECT_ROOT/target/wasm32v1-none/release/quorum_credit.wasm"
 
 PASS=0
 FAIL=0
@@ -136,7 +136,7 @@ if [ "$SKIP_BUILD" = "1" ]; then
         echo "Error: WASM not found at $WASM_PATH — cannot skip build." >&2; exit 1
     fi
 else
-    (cd "$PROJECT_ROOT" && cargo build --target wasm32-unknown-unknown --release --quiet)
+    (cd "$PROJECT_ROOT" && cargo build --target wasm32v1-none --release --quiet)
     if [ -f "$WASM_PATH" ]; then
         pass "Phase 1: WASM built — $(du -h "$WASM_PATH" | cut -f1)"
     else

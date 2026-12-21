@@ -29,7 +29,7 @@ mod diversification_empty_history_tests {
         let borrower = Address::generate(&env);
         let voucher = Address::generate(&env);
         StellarAssetClient::new(&env, &token_id.address()).mint(&voucher, &1_000_000);
-        client.vouch(&voucher, &borrower, &1_000_000, &token_id.address(), &None);
+        client.vouch(&voucher, &borrower, &1_000_000, &token_id.address());
 
         let vouch = client.get_vouches(&borrower).unwrap().get(0).unwrap();
         let now = env.ledger().timestamp();

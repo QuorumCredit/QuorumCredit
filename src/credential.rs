@@ -1,6 +1,7 @@
 /// Credential management module with multi-signature support
 use soroban_sdk::{contracttype, Address, BytesN, Env, String, Vec, Symbol, symbol_short};
 use crate::errors::ContractError;
+use soroban_sdk::{xdr::ToXdr, Bytes};
 
 /// Represents a single credential with multi-signature endorsement support
 #[contracttype]
@@ -47,7 +48,7 @@ pub fn create_multi_signed_credential(
 ) -> Result<Credential, ContractError> {
     holder.require_auth();
 
-    if signers.len() < threshold as usize {
+    if signers.len() < threshold {
         return Err(ContractError::InvalidThreshold);
     }
 
@@ -82,7 +83,7 @@ pub fn verify_threshold_signatures(
     credential: &Credential,
     signatures: Vec<Signature>,
 ) -> Result<bool, ContractError> {
-    if signatures.len() < credential.threshold as usize {
+    if signatures.len() < credential.threshold {
         return Err(ContractError::InsufficientSignatures);
     }
 
@@ -92,7 +93,7 @@ pub fn verify_threshold_signatures(
         let sig = &signatures.get(i).ok_or(ContractError::SignatureError)?;
 
         // Verify signer is in the authorized signers list
-        let is_authorized = credential.signers.iter().any(|signer| signer == &sig.signer);
+        let is_authorized = credential.signers.iter().any(|signer| signer == sig.signer);
         if !is_authorized {
             return Err(ContractError::UnauthorizedSigner);
         }
@@ -133,9 +134,9 @@ fn generate_credential_id(
     issuer: &Address,
     timestamp: u64,
 ) -> BytesN<32> {
-    let holder_bytes = holder.to_xdr(env);
-    let issuer_bytes = issuer.to_xdr(env);
-    let ts_bytes = timestamp.to_le_bytes().to_vec(env);
+    let holder_bytes = holder.clone().to_xdr(env);
+    let issuer_bytes = issuer.clone().to_xdr(env);
+    let ts_bytes = Bytes::from_array(env, &timestamp.to_le_bytes());
 
     // Combine and hash to create unique ID
     let mut combined = holder_bytes.clone();
@@ -143,12 +144,12 @@ fn generate_credential_id(
     combined.append(&mut ts_bytes.clone());
 
     // Use env's host hash for deterministic ID generation
-    env.crypto().sha256(&combined)
+    env.crypto().sha256(&combined).into()
 }
 
 /// Compute metadata hash for tamper detection
 fn compute_metadata_hash(env: &Env, metadata: &String) -> BytesN<32> {
-    env.crypto().sha256(&metadata.to_bytes(env))
+    env.crypto().sha256(&metadata.to_bytes()).into()
 }
 
 /// Increment endorser stats

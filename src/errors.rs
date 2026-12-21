@@ -935,11 +935,40 @@ EmergencyBypassNotAuthorised = 131,
 
     // ── Issue #1628 / #2272: Proof-of-work admission control ─────────────────
     /// The requested proof-of-work difficulty is outside MIN..=MAX_POW_DIFFICULTY.
-    InvalidDifficulty = 271,
+    InvalidDifficulty = 296,
     /// This (holder, nonce) proof-of-work nonce has already been consumed.
-    NonceAlreadyUsed = 272,
+    NonceAlreadyUsed = 297,
     /// The supplied nonce does not meet the current proof-of-work difficulty.
-    InsufficientProofOfWork = 273,
+    InsufficientProofOfWork = 298,
+
+    // ── Codes restored after being dropped from this enum ──
+    BondAlreadyActive = 275,
+    BridgeAttestationRequired = 276,
+    CircuitBreakerNotAcknowledged = 277,
+    ClaimAlreadyFiled = 278,
+    ClaimNotFound = 279,
+    CommitmentAlreadyRevealed = 280,
+    CommitmentMismatch = 281,
+    CommitmentNotFound = 282,
+    InvalidClaimStatus = 283,
+    InvalidInput = 284,
+    InvalidParameters = 285,
+    LoanNotFound = 286,
+    NoRefundAvailable = 287,
+    ProductNotFound = 288,
+    ProviderInactive = 289,
+    ProviderNotFound = 290,
+    QuoteAlreadyAccepted = 291,
+    QuoteNotAccepted = 292,
+    QuoteNotFound = 293,
+    FlashLoanCallbackNotAllowlisted = 294,
+    FlashLoanCooldownActive = 295,
+    // Restored: still referenced by contract code.
+    BorrowerHasActiveLoan = 22,
+    BorrowerImmune = 67,
+    GradualUnstakeNotFound = 135,
+    GradualUnstakeAlreadyActive = 136,
+    GradualUnstakeNotDue = 137,
 }
 
 #[cfg(test)]

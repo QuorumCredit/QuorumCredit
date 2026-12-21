@@ -158,7 +158,7 @@ fn check_gas_regression(env: &Env, operation: &String, current_gas: u64) -> Resu
         .unwrap_or(Vec::new(env));
 
     for baseline in baselines.iter() {
-        if baseline.operation == operation {
+        if baseline.operation == *operation {
             let increase_bps = if current_gas > baseline.gas_cost {
                 let increase = current_gas - baseline.gas_cost;
                 ((increase as u128 * 10_000) / (baseline.gas_cost as u128)) as u32
@@ -184,7 +184,7 @@ fn check_gas_regression(env: &Env, operation: &String, current_gas: u64) -> Resu
                         .get(i)
                         .expect("baseline index must be within the vector length")
                         .operation
-                        == operation
+                        == *operation
                     {
                         baselines_mut.set(i, updated_baseline);
                         break;
@@ -220,7 +220,7 @@ pub fn get_gas_baseline(env: &Env, operation: &String) -> Result<GasBaseline, Co
     let baselines = get_gas_baselines(env);
     baselines
         .iter()
-        .find(|b| b.operation == operation)
+        .find(|b| b.operation == *operation)
         .ok_or(ContractError::NotFound)
 }
 
@@ -242,7 +242,7 @@ pub fn calculate_gas_statistics(
     // Filter measurements for this operation within time window
     let mut relevant_measurements = Vec::new(env);
     for measurement in measurements.iter() {
-        if measurement.operation == operation && measurement.timestamp >= cutoff_time {
+        if measurement.operation == *operation && measurement.timestamp >= cutoff_time {
             relevant_measurements.push_back(measurement.gas_consumed);
         }
     }
@@ -254,8 +254,8 @@ pub fn calculate_gas_statistics(
     let count = relevant_measurements.len() as u32;
     let sum: u64 = relevant_measurements.iter().sum();
     let average = sum / count as u64;
-    let max = relevant_measurements.iter().max().copied().unwrap_or(0);
-    let min = relevant_measurements.iter().min().copied().unwrap_or(u64::MAX);
+    let max = relevant_measurements.iter().max().unwrap_or(0);
+    let min = relevant_measurements.iter().min().unwrap_or(u64::MAX);
 
     // Calculate standard deviation
     let variance: u64 = relevant_measurements
@@ -323,8 +323,8 @@ pub fn get_recent_measurements(
         .unwrap_or(Vec::new(env));
 
     let mut filtered = Vec::new(env);
-    let start_idx = if measurements.len() > limit as usize {
-        measurements.len() - (limit as usize)
+    let start_idx = if measurements.len() > limit {
+        measurements.len() - limit
     } else {
         0
     };
@@ -333,7 +333,7 @@ pub fn get_recent_measurements(
         let measurement = measurements
             .get(i)
             .expect("measurement index must be within the vector length");
-        if measurement.operation == operation {
+        if measurement.operation == *operation {
             filtered.push_back(measurement);
         }
     }

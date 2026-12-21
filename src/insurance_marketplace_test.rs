@@ -160,11 +160,11 @@ mod insurance_tests {
                 &SorobanString::from_str(&s.env, "ProviderA"),
                 &static_tag,
             )
-            .unwrap();
+            ;
         let prod_a_id = s
             .client
             .ins_add_product(&prov_a_id, &SorobanString::from_str(&s.env, "PremiumCover"), &9_000u32, &100u32)
-            .unwrap();
+            ;
 
         // Register provider B with lower coverage / higher premium.
         let prov_b_id = s
@@ -173,11 +173,11 @@ mod insurance_tests {
                 &SorobanString::from_str(&s.env, "ProviderB"),
                 &static_tag,
             )
-            .unwrap();
+            ;
         let prod_b_id = s
             .client
             .ins_add_product(&prov_b_id, &SorobanString::from_str(&s.env, "BasicCover"), &5_000u32, &400u32)
-            .unwrap();
+            ;
 
         let loan_amount: i128 = 1_000_000;
 
@@ -185,11 +185,11 @@ mod insurance_tests {
         let quote_a_id = s
             .client
             .ins_fetch_quote(&prod_a_id, &borrower, &loan_amount)
-            .unwrap();
+            ;
         let quote_b_id = s
             .client
             .ins_fetch_quote(&prod_b_id, &borrower, &loan_amount)
-            .unwrap();
+            ;
 
         let quote_a = s.client.ins_get_quote(&quote_a_id).unwrap();
         let quote_b = s.client.ins_get_quote(&quote_b_id).unwrap();
@@ -272,17 +272,17 @@ mod insurance_tests {
                 &SorobanString::from_str(&s.env, "InsureCo"),
                 &static_tag,
             )
-            .unwrap();
+            ;
         let prod_id = s
             .client
             .ins_add_product(&prov_id, &SorobanString::from_str(&s.env, "Cover"), &8_000u32, &200u32)
-            .unwrap();
+            ;
 
         // --- "Instance A" issues the quote ---
         let quote_id = s
             .client
             .ins_fetch_quote(&prod_id, &borrower, &1_000_000i128)
-            .unwrap();
+            ;
 
         // --- "Instance B" — a fresh client pointing at the same contract ---
         let client_b = QuorumCreditContractClient::new(&s.env, &s.contract_id);
@@ -295,7 +295,7 @@ mod insurance_tests {
         assert!(!quote.accepted);
 
         // Accept the quote via the second client.
-        client_b.ins_accept_quote(&quote_id).unwrap();
+        client_b.ins_accept_quote(&quote_id);
 
         // Verify the accepted flag persists and is visible to the first client.
         let refreshed = s.client.ins_get_quote(&quote_id).unwrap();
@@ -321,28 +321,28 @@ mod insurance_tests {
                 &SorobanString::from_str(&s.env, "InsureCo"),
                 &static_tag,
             )
-            .unwrap();
+            ;
         let prod_id = s
             .client
             .ins_add_product(&prov_id, &SorobanString::from_str(&s.env, "Cover"), &8_000u32, &200u32)
-            .unwrap();
+            ;
 
         let quote_id = s
             .client
             .ins_fetch_quote(&prod_id, &borrower, &1_000_000i128)
-            .unwrap();
+            ;
 
         // Must accept before filing.
-        s.client.ins_accept_quote(&quote_id).unwrap();
+        s.client.ins_accept_quote(&quote_id);
 
-        let claim_id = s.client.ins_file_claim(&quote_id).unwrap();
+        let claim_id = s.client.ins_file_claim(&quote_id);
 
         let claim = s.client.ins_get_claim(&claim_id).unwrap();
         assert!(matches!(claim.status, ClaimStatus::Pending));
         assert_eq!(claim.payout_amount, 800_000);
 
         // Approve the claim.
-        s.client.ins_approve_claim(&admins, &claim_id).unwrap();
+        s.client.ins_approve_claim(&admins, &claim_id);
         let claim = s.client.ins_get_claim(&claim_id).unwrap();
         assert!(matches!(claim.status, ClaimStatus::Approved));
 
@@ -351,7 +351,7 @@ mod insurance_tests {
             soroban_sdk::token::Client::new(&s.env, &s.token_id).balance(&borrower);
 
         // Pay the claim.
-        s.client.ins_pay_claim(&admins, &claim_id).unwrap();
+        s.client.ins_pay_claim(&admins, &claim_id);
 
         let after: i128 =
             soroban_sdk::token::Client::new(&s.env, &s.token_id).balance(&borrower);
@@ -375,16 +375,16 @@ mod insurance_tests {
                 &SorobanString::from_str(&s.env, "InsureCo"),
                 &static_tag,
             )
-            .unwrap();
+            ;
         let prod_id = s
             .client
             .ins_add_product(&prov_id, &SorobanString::from_str(&s.env, "Cover"), &8_000u32, &200u32)
-            .unwrap();
+            ;
 
         let quote_id = s
             .client
             .ins_fetch_quote(&prod_id, &borrower, &1_000_000i128)
-            .unwrap();
+            ;
 
         // Do NOT accept the quote.
         let result = s.client.try_ins_file_claim(&quote_id);
@@ -405,18 +405,18 @@ mod insurance_tests {
                 &SorobanString::from_str(&s.env, "InsureCo"),
                 &static_tag,
             )
-            .unwrap();
+            ;
         let prod_id = s
             .client
             .ins_add_product(&prov_id, &SorobanString::from_str(&s.env, "Cover"), &8_000u32, &200u32)
-            .unwrap();
+            ;
 
         let quote_id = s
             .client
             .ins_fetch_quote(&prod_id, &borrower, &1_000_000i128)
-            .unwrap();
-        s.client.ins_accept_quote(&quote_id).unwrap();
-        s.client.ins_file_claim(&quote_id).unwrap();
+            ;
+        s.client.ins_accept_quote(&quote_id);
+        s.client.ins_file_claim(&quote_id);
 
         let result = s.client.try_ins_file_claim(&quote_id);
         assert_eq!(result, Err(Ok(ContractError::ClaimAlreadyFiled)));
@@ -437,18 +437,18 @@ mod insurance_tests {
                 &SorobanString::from_str(&s.env, "InsureCo"),
                 &static_tag,
             )
-            .unwrap();
+            ;
         let prod_id = s
             .client
             .ins_add_product(&prov_id, &SorobanString::from_str(&s.env, "Cover"), &8_000u32, &200u32)
-            .unwrap();
+            ;
 
         let quote_id = s
             .client
             .ins_fetch_quote(&prod_id, &borrower, &1_000_000i128)
-            .unwrap();
-        s.client.ins_accept_quote(&quote_id).unwrap();
-        let claim_id = s.client.ins_file_claim(&quote_id).unwrap();
+            ;
+        s.client.ins_accept_quote(&quote_id);
+        let claim_id = s.client.ins_file_claim(&quote_id);
 
         // Attempt to pay without approving first.
         let result = s.client.try_ins_pay_claim(&admins, &claim_id);
@@ -469,20 +469,20 @@ mod insurance_tests {
                 &SorobanString::from_str(&s.env, "InsureCo"),
                 &static_tag,
             )
-            .unwrap();
+            ;
         let prod_id = s
             .client
             .ins_add_product(&prov_id, &SorobanString::from_str(&s.env, "Cover"), &8_000u32, &200u32)
-            .unwrap();
+            ;
 
         let quote_id = s
             .client
             .ins_fetch_quote(&prod_id, &borrower, &1_000_000i128)
-            .unwrap();
-        s.client.ins_accept_quote(&quote_id).unwrap();
-        let claim_id = s.client.ins_file_claim(&quote_id).unwrap();
+            ;
+        s.client.ins_accept_quote(&quote_id);
+        let claim_id = s.client.ins_file_claim(&quote_id);
 
-        s.client.ins_reject_claim(&admins, &claim_id).unwrap();
+        s.client.ins_reject_claim(&admins, &claim_id);
 
         let claim = s.client.ins_get_claim(&claim_id).unwrap();
         assert!(matches!(claim.status, ClaimStatus::Rejected));
@@ -515,18 +515,18 @@ mod insurance_tests {
                 &SorobanString::from_str(&s.env, "InsureCo"),
                 &static_tag,
             )
-            .unwrap();
+            ;
         let prod_id = s
             .client
             .ins_add_product(&prov_id, &SorobanString::from_str(&s.env, "Cover"), &8_000u32, &200u32)
-            .unwrap();
+            ;
 
         let quote_id = s
             .client
             .ins_fetch_quote(&prod_id, &borrower, &1_000_000i128)
-            .unwrap();
+            ;
 
-        s.client.ins_accept_quote(&quote_id).unwrap();
+        s.client.ins_accept_quote(&quote_id);
         let result = s.client.try_ins_accept_quote(&quote_id);
         assert_eq!(result, Err(Ok(ContractError::QuoteAlreadyAccepted)));
     }
@@ -551,13 +551,13 @@ mod insurance_tests {
                 &SorobanString::from_str(&s.env, "InsureCo"),
                 &static_tag,
             )
-            .unwrap();
+            ;
 
         // Add a product and then fetch a quote with a non-existent product_id.
         let _prod_id = s
             .client
             .ins_add_product(&prov_id, &SorobanString::from_str(&s.env, "Cover"), &8_000u32, &200u32)
-            .unwrap();
+            ;
 
         // Use product_id = 9999 to trigger ProductNotFound → error path.
         let result = s

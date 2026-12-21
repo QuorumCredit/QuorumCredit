@@ -18,6 +18,7 @@ fn setup_excellent_borrower(discount_bps: u32) -> (Env, Address, Address) {
         env.storage().instance().set(&crate::types::DataKey::CreditScoreConfig, &cfg);
 
         let score = CreditScore {
+            avg_repayment_time: 0,
             score: 950,
             tier: CreditTier::Excellent,
             last_updated: 0,

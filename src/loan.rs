@@ -349,11 +349,12 @@ pub fn request_loan(
     // Issue #2001: Run covenant enforcement now that the loan is live. This
     // initializes the borrower's covenant config (if not already present) and
     // performs the first check; a violation aborts the request.
-    let stage = crate::covenant_monitoring::monitor_loan_covenants(&env, loan_id)?;
-    env.events().publish(
-        (symbol_short!("cov"), symbol_short!("check")),
-        (loan_id, stage),
-    );
+    if let Some(stage) = crate::covenant_monitoring::enforce_loan_covenants(&env, loan_id)? {
+        env.events().publish(
+            (symbol_short!("cov"), symbol_short!("check")),
+            (loan_id, stage),
+        );
+    }
 
     env.events().publish(
         (symbol_short!("loan"), symbol_short!("created")),
@@ -477,11 +478,12 @@ pub fn repay(env: Env, borrower: Address, payment: i128) -> Result<(), ContractE
 
     // Issue #2001: Enforce covenants before accepting the payment. A violation
     // aborts the repayment so a non-compliant loan cannot progress.
-    let cov_stage = crate::covenant_monitoring::monitor_loan_covenants(&env, loan.id)?;
-    env.events().publish(
-        (symbol_short!("cov"), symbol_short!("check")),
-        (loan.id, cov_stage),
-    );
+    if let Some(cov_stage) = crate::covenant_monitoring::enforce_loan_covenants(&env, loan.id)? {
+        env.events().publish(
+            (symbol_short!("cov"), symbol_short!("check")),
+            (loan.id, cov_stage),
+        );
+    }
 
     // ── Step 1: Accrue compound interest ─────────────────────────────────────
     let now = env.ledger().timestamp();
@@ -1782,7 +1784,7 @@ pub fn set_maturity_date(
     // Issue #9: emit event so off-chain indexers can detect maturity changes
     env.events().publish(
         (symbol_short!("loan"), symbol_short!("mat_set")),
-        (borrower, _maturity_date),
+        (borrower, maturity_date),
     );
 
     Ok(())

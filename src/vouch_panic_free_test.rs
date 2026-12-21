@@ -11,6 +11,7 @@
 
 #![cfg(test)]
 
+use soroban_sdk::testutils::Ledger as _;
 use crate::{ContractError, QuorumCreditContract, QuorumCreditContractClient};
 use soroban_sdk::{testutils::Address as _, token::StellarAssetClient, Address, Env, Vec};
 
@@ -47,7 +48,7 @@ fn vouch_for(s: &Setup, borrower: &Address) -> Address {
     let voucher = Address::generate(&s.env);
     StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &10_000_000);
     s.client
-        .vouch(&voucher, borrower, &1_000_000, &s.token, &None);
+        .vouch(&voucher, borrower, &1_000_000, &s.token);
     voucher
 }
 

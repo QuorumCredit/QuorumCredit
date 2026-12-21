@@ -50,7 +50,7 @@ mod factor_report_sector_region_tests {
     fn do_vouch(s: &Setup, borrower: &Address, stake: i128) {
         let voucher = Address::generate(&s.env);
         StellarAssetClient::new(&s.env, &s.token).mint(&voucher, &stake);
-        s.client.vouch(&voucher, borrower, &stake, &s.token, &None);
+        s.client.vouch(&voucher, borrower, &stake, &s.token);
     }
 
     /// Creates a loan and immediately marks it Repaid, so

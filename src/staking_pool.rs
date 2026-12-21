@@ -553,7 +553,7 @@ pub fn get_staker_position(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::Ledger;
+    use soroban_sdk::testutils::{Address as _, Ledger};
 
     /// Issue #2240: The kept unstake path is the delayed queue.  A staker who
     /// queues an unstake must be blocked until `STAKING_UNSTAKE_DELAY_SECS`

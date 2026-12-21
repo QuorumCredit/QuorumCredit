@@ -28,6 +28,7 @@ fn set_decay_and_score(env: &Env, contract_id: &Address, borrower: &Address, dec
         env.storage().instance().set(&DataKey::Config, &cfg);
 
         let record = CreditScore {
+            avg_repayment_time: 0,
             score,
             tier: CreditTier::Good,
             last_updated: 0,
