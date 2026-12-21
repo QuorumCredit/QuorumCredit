@@ -169,5 +169,5 @@ Before engaging an audit firm, confirm:
 
 - [Threat Model](./threat-model.md)
 - [Contract Invariants](./contract-invariants.md)
-- [Security Best Practices](security-best-practices.md)
+- [Security Best Practices](./security-best-practices.md)
 - [SECURITY.md](../SECURITY.md)
