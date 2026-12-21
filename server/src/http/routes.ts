@@ -39,7 +39,7 @@ import { regionAwareRouter } from "./crossRegionReplication.js";
 import { responseTransformer } from "./responseTransformer.js";
 // Issue #1753 — Credential Archival Service
 import { buildCredentialArchivalService } from "../credentials/credentialArchival.js";
-import { parseBoundedInt } from "./queryParams.js";
+import { parseBoundedInt, parseBoundedIntStrict } from "./queryParams.js";
 import { applyDeprecationHeaders, deprecationRegistry } from "./deprecation.js";
 import { tokenExpirationMonitor } from "../auth/tokenExpirationMonitor.js";
 import { analyticsService } from "../credentials/analyticsService.js";
@@ -2416,14 +2416,19 @@ export function handleHttpRequest(
 
   // GET /credentials/archive — list archived credentials (paginated)
   if (url.pathname === "/credentials/archive" && req.method === "GET") {
-    const limitParam = url.searchParams.get("limit");
+    const limit = parseBoundedIntStrict(url.searchParams.get("limit"), 1, 500, 50);
+    if (limit === null) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid limit query parameter" }));
+      return;
+    }
     const offsetParam = url.searchParams.get("offset");
     const type = url.searchParams.get("type") as "identity" | "education" | "professional" | "financial" | null;
     const status = url.searchParams.get("status") as "active" | "revoked" | "expired" | "suspended" | null;
     const results = _archivalService.listArchived({
       type: type ?? undefined,
       status: status ?? undefined,
-      limit: limitParam ? Number.parseInt(limitParam, 10) : 50,
+      limit,
       offset: offsetParam ? Number.parseInt(offsetParam, 10) : 0,
     });
     res.writeHead(200, { "content-type": "application/json" });

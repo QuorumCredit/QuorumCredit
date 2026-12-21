@@ -22,3 +22,15 @@ export function parseBoundedInt(
   const truncated = Math.trunc(parsed);
   return Math.min(max, Math.max(min, truncated));
 }
+
+export function parseBoundedIntStrict(
+  value: string | null | undefined,
+  min: number,
+  max: number,
+  fallback: number
+): number | null {
+  if (value === null || value === undefined || value.trim() === "") return fallback;
+  const parsed = Number(value.trim());
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) return null;
+  return parseBoundedInt(value, min, max, fallback);
+}
