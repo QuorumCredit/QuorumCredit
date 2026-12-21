@@ -61,6 +61,22 @@ pub fn contract_error_meta(env: &Env, err: ContractError) -> (String, String) {
             String::from_str(env, "ActiveLoanExists"),
             String::from_str(env, "Borrower already has an active loan. Wait for repayment or default resolution."),
         ),
+        ContractError::NoEscrowFound => (
+            String::from_str(env, "NoEscrowFound"),
+            String::from_str(env, "No escrow record found for this borrower. Verify the borrower address."),
+        ),
+        ContractError::RollbackSnapshotNotFound => (
+            String::from_str(env, "RollbackSnapshotNotFound"),
+            String::from_str(env, "No rollback snapshot found for the requested deployment index."),
+        ),
+        ContractError::InsuranceNotLinked => (
+            String::from_str(env, "InsuranceNotLinked"),
+            String::from_str(env, "Insurance pool is not connected to this loan. Link insurance before claiming."),
+        ),
+        ContractError::InvalidBridgeChain => (
+            String::from_str(env, "InvalidBridgeChain"),
+            String::from_str(env, "The origin/destination chain combination is invalid. Verify the chain id."),
+        ),
         ContractError::StakeOverflow => (
             String::from_str(env, "StakeOverflow"),
             String::from_str(env, "Summing vouched stakes would overflow i128. Reduce stake amounts."),
@@ -269,6 +285,38 @@ pub fn contract_error_meta(env: &Env, err: ContractError) -> (String, String) {
             String::from_str(env, "ProposalAlreadyFinalized"),
             String::from_str(env, "Governance proposal has already been finalized."),
         ),
+        ContractError::ProposalAlreadyApproved => (
+            String::from_str(env, "ProposalAlreadyApproved"),
+            String::from_str(env, "Governance proposal has already been approved."),
+        ),
+        ContractError::InvalidGovernanceAction => (
+            String::from_str(env, "InvalidGovernanceAction"),
+            String::from_str(env, "Governance action is invalid or not supported."),
+        ),
+        ContractError::GradualUnstakeNotFound => (
+            String::from_str(env, "GradualUnstakeNotFound"),
+            String::from_str(env, "No gradual-unstake schedule found for this voucher/borrower pair."),
+        ),
+        ContractError::GradualUnstakeAlreadyActive => (
+            String::from_str(env, "GradualUnstakeAlreadyActive"),
+            String::from_str(env, "A gradual-unstake schedule is already active for this voucher/borrower pair."),
+        ),
+        ContractError::GradualUnstakeNotDue => (
+            String::from_str(env, "GradualUnstakeNotDue"),
+            String::from_str(env, "The next gradual-unstake instalment is not yet due."),
+        ),
+        ContractError::CreditScoreNotFound => (
+            String::from_str(env, "CreditScoreNotFound"),
+            String::from_str(env, "No credit score found for this borrower."),
+        ),
+        ContractError::InvalidCreditTier => (
+            String::from_str(env, "InvalidCreditTier"),
+            String::from_str(env, "Invalid credit score tier. Use a tier in the documented valid range."),
+        ),
+        ContractError::ReferralCodeNotFound => (
+            String::from_str(env, "ReferralCodeNotFound"),
+            String::from_str(env, "Referral code not found or does not correspond to any registered referrer."),
+        ),
         ContractError::InvalidThreshold => (
             String::from_str(env, "InvalidThreshold"),
             String::from_str(env, "Invalid credential multi-signature threshold. Must be > 0 and <= number of signers."),
@@ -428,7 +476,6 @@ pub enum ContractError {
     AlreadyInitialized = 19,
     VouchTooRecent = 20,
     VouchCooldownActive = 21,
-    BorrowerHasActiveLoan = 22,
     VoucherNotWhitelisted = 23,
     Blacklisted = 24,
     TimelockNotFound = 25,
@@ -454,7 +501,9 @@ pub enum ContractError {
     /// Insurance pool has no funds to cover the claim.
     InsurancePoolEmpty = 44,
     /// Admin contribution exceeds `insurance_fund_max_contribution` cap (#1437).
-    InsuranceContributionTooLarge = 221,
+    /// Reassigned from 221 to 271 (issue #2330): 221 was already used by
+    /// `RefinanceLimitExceeded`, which landed on main first.
+    InsuranceContributionTooLarge = 271,
     /// Insurance claim already made for this loan.
     InsuranceClaimAlreadyMade = 45,
     /// Basis points value is invalid (must be 0–10000).
@@ -479,7 +528,8 @@ pub enum ContractError {
     OracleUnauthorized = 54,
     /// Repayment retry limit has been exceeded (#669).
     MaxRetriesExceeded = 55,
-    /// No escrow record found for this borrower (#666/#667).
+    /// No escrow record found for this borrower (#666/#667). Returned by escrow
+    /// lookups when no record exists for the borrower.
     NoEscrowFound = 56,
     /// No slash record found for the given slash ID.
     SlashRecordNotFound = 149,
@@ -496,6 +546,7 @@ pub enum ContractError {
     /// Arithmetic overflow or underflow occurred.
     ArithmeticError = 62,
     /// No rollback snapshot found for the requested deployment index (#744).
+    /// Returned by rollback lookups when no snapshot exists for the index.
     RollbackSnapshotNotFound = 63,
     /// Admin address is not on the whitelist.
     AdminNotWhitelisted = 64,
@@ -503,8 +554,6 @@ pub enum ContractError {
     AdminBlacklisted = 65,
     /// Reentrancy detected — a guarded function was re-entered before the lock was released.
     Reentrancy = 66,
-    /// Borrower is immune from being slashed (e.g. repaid within grace period).
-    BorrowerImmune = 67,
     /// Target admin has already been revoked and cannot be revoked again.
     AdminAlreadyRevoked = 68,
     /// The target of revocation is not a current admin.
@@ -515,7 +564,8 @@ pub enum ContractError {
     BridgeAlreadyRegistered = 99,
     /// No Ed25519 verification key is configured for the origin chain.
     BridgeNotConfigured = 100,
-    /// The origin/destination chain combination is invalid.
+    /// The origin/destination chain combination is invalid. Returned by bridge
+    /// entry points when the supplied chain id is not valid.
     InvalidBridgeChain = 101,
     /// This origin-chain nonce has already been consumed.
     ReplayAttackDetected = 102,
@@ -595,26 +645,23 @@ EmergencyBypassNotAuthorised = 131,
     TreasuryTransferFailed = 268,
     /// Voter has no active vouched stake and cannot vote on treasury proposals.
     NoVouchedStake = 269,
-    NotEligibleYet = 270,
+    /// Reassigned from 270 to 273 (issue #2330): 270 was already used by
+    /// `NotImplemented`, which landed on main first.
+    NotEligibleYet = 273,
     /// Cross-collateral pool not found.
     CollateralPoolNotFound = 132,
     /// Cross-collateral pool is already active (has an assigned borrower).
     CollateralPoolActive = 133,
     /// Caller is not a member of the specified collateral pool.
     NotPoolMember = 134,
-    /// Gradual-unstake schedule not found for this voucher/borrower pair.
-    GradualUnstakeNotFound = 135,
-    /// A gradual-unstake schedule is already active for this pair.
-    GradualUnstakeAlreadyActive = 136,
-    /// The next instalment is not yet due.
-    GradualUnstakeNotDue = 137,
     /// Loan extension request already pending for this borrower.
     ExtensionAlreadyRequested = 138,
     /// Maximum number of extensions per loan has been reached.
     MaxExtensionsReached = 139,
     /// Caller does not have permission to view this loan (privacy restriction).
     LoanPrivacyRestricted = 140,
-    /// Insurance pool is not connected to this loan.
+    /// Insurance pool is not connected to this loan. Returned by insurance
+    /// claim paths when the loan has no linked insurance record.
     InsuranceNotLinked = 141,
     /// No relay verification key is configured for the source chain.
     RelayKeyNotConfigured = 154,
@@ -682,7 +729,9 @@ EmergencyBypassNotAuthorised = 131,
     /// A slash appeal is already in progress for this borrower via the other
     /// appeal mechanism. Only one appeal mechanism (evidence-based #552 or
     /// escrow-quorum #841) may be active at a time to prevent double-refunds.
-    AppealAlreadyPending = 187,
+    /// Reassigned from 187 to 274 (issue #2330): 187 was already used by
+    /// `StakingPoolNotFound`, which landed on main first.
+    AppealAlreadyPending = 274,
     // ── Issue #1238: Staking Pool ─────────────────────────────────────────────
     /// No staking pool found for the given pool_id.
     StakingPoolNotFound = 187,
@@ -843,7 +892,9 @@ EmergencyBypassNotAuthorised = 131,
     /// Issue #1907: a monotonic ID counter would overflow u64 on increment.
     CounterOverflow = 251,
     /// Issue #2071: SBT stake claimed before its `unlocks_at` time (distinct from LoanPastDeadline).
-    StakeNotUnlocked = 266,
+    /// Reassigned from 266 to 272 (issue #2330): 266 was already used by
+    /// `CooldownBypassReasonTooLong`, which landed on main first.
+    StakeNotUnlocked = 272,
     // ── Issue #1631 / #1929: Credential Field-Level Permissions ──────────────
     /// An invalid field permission value (must be 0-3) was supplied.
     InvalidPermission = 252,
@@ -881,4 +932,65 @@ EmergencyBypassNotAuthorised = 131,
     InvalidRateLimitWindow = 265,
     /// Entry point is not yet implemented; the feature is scaffolded but not built.
     NotImplemented = 270,
+
+    // ── Issue #1628 / #2272: Proof-of-work admission control ─────────────────
+    /// The requested proof-of-work difficulty is outside MIN..=MAX_POW_DIFFICULTY.
+    InvalidDifficulty = 296,
+    /// This (holder, nonce) proof-of-work nonce has already been consumed.
+    NonceAlreadyUsed = 297,
+    /// The supplied nonce does not meet the current proof-of-work difficulty.
+    InsufficientProofOfWork = 298,
+}
+
+#[cfg(test)]
+mod contract_error_code_tests {
+    /// Issue #2330: every `ContractError` variant must have its own numeric code,
+    /// because clients and the indexer identify errors by code alone.
+    ///
+    /// The enum source is parsed instead of listing variants, so variants added
+    /// later are covered automatically. Written without `std` because the crate
+    /// is `#![no_std]`.
+    #[test]
+    fn contract_error_discriminants_are_unique() {
+        fn variants(src: &str) -> impl Iterator<Item = (&str, u32)> + '_ {
+            let start = src
+                .find("pub enum ContractError {")
+                .expect("ContractError enum not found");
+            let body = &src[start..];
+            let end = body
+                .find("\n}")
+                .expect("end of ContractError enum not found");
+            body[..end].lines().filter_map(|line| {
+                let line = line.trim();
+                if line.starts_with("//") {
+                    return None;
+                }
+                let (name, code) = line.split_once('=')?;
+                let name = name.trim();
+                if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    return None;
+                }
+                let code = code
+                    .trim()
+                    .trim_end_matches(',')
+                    .trim()
+                    .parse::<u32>()
+                    .expect("non-literal discriminant");
+                Some((name, code))
+            })
+        }
+
+        let src = include_str!("errors.rs");
+        let count = variants(src).count();
+        assert!(count > 200, "parsed only {count} ContractError variants");
+
+        for (i, (name_a, code_a)) in variants(src).enumerate() {
+            for (name_b, code_b) in variants(src).skip(i + 1) {
+                assert!(
+                    code_a != code_b,
+                    "duplicate ContractError code {code_a}: {name_a} and {name_b}"
+                );
+            }
+        }
+    }
 }

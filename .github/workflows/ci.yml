@@ -24,6 +24,7 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci
+      - run: npm run check:env-docs
       - run: npm test
       - run: npm run coverage
 
@@ -56,6 +57,8 @@ jobs:
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
       - run: npm ci
+      - name: Check for unused dependencies
+        run: npx --yes depcheck@1.4.7
       - run: npm test
       - run: npm run coverage
 

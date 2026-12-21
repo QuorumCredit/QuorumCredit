@@ -15,6 +15,7 @@ import {
 import { metrics as opsMetrics } from "../http/metricsRegistry.js";
 import { buildWsAggregateRateLimiter } from "./wsAggregateRateLimiter.js";
 import { extractWsToken, selectAuthSubprotocol } from "./wsAuthToken.js";
+import { resolveMaxPayloadBytes } from "./wsPayloadLimit.js";
 
 export interface MetricsWsServerOptions {
   httpServer: HttpServer;
@@ -23,6 +24,8 @@ export interface MetricsWsServerOptions {
   authSecret: string;
   revocationStore: RevocationStore;
   connectionQueueMax: number;
+  /** Largest inbound frame accepted, measured after decompression. Default 64 KiB (issue #2293). */
+  maxPayloadBytes?: number;
   path?: string;
   authExpiryWarningMs?: number;
   /**
@@ -85,7 +88,11 @@ export const WS_CLOSE_IDLE_TIMEOUT = 4008;
  */
 export function attachMetricsWsServer(opts: MetricsWsServerOptions): WebSocketServer {
   const path = opts.path ?? "/ws/metrics";
-  const wss = new WebSocketServer({ noServer: true, handleProtocols: selectAuthSubprotocol });
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: resolveMaxPayloadBytes(opts.maxPayloadBytes),
+    handleProtocols: selectAuthSubprotocol,
+  });
   const states = new Map<WebSocket, ConnState>();
   const warningMs = opts.authExpiryWarningMs ?? 30_000;
   const heartbeatIntervalMs = opts.heartbeatIntervalMs ?? 30_000;
@@ -133,7 +140,7 @@ export function attachMetricsWsServer(opts: MetricsWsServerOptions): WebSocketSe
       return;
     }
     const token = resolution.token ?? "";
-    const result = verifyToken(opts.authSecret, token);
+    const result = await verifyToken(opts.authSecret, token, opts.revocationStore);
     if (!result.valid) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();

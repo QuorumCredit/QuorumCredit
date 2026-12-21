@@ -90,3 +90,70 @@ mod pool_composability_tests {
         });
     }
 }
+
+/// Issue #2278: external pool composition through the contract ABI.
+#[cfg(test)]
+mod pool_composability_abi_tests {
+    use crate::{QuorumCreditContract, QuorumCreditContractClient};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        Address, Env, String, Vec,
+    };
+
+    /// Issue #2278: the aggregated yield exposed through the ABI must equal
+    /// the sum of the yields recorded against each external pool.
+    #[test]
+    fn test_aggregated_yield_matches_per_pool_sum() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().with_mut(|l| l.timestamp = 1_000);
+
+        let deployer = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token = env.register_stellar_asset_contract_v2(admin.clone());
+        let contract_id = env.register(QuorumCreditContract, ());
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+        let admins = Vec::from_array(&env, [admin.clone()]);
+        client.initialize(&deployer, &admins, &1, &token.address());
+
+        let internal_pool_id: u64 = 1;
+
+        let pool_a = client
+            .pool_register_external(
+                &admins,
+                &String::from_str(&env, "protocol-a"),
+                &Address::generate(&env),
+                &String::from_str(&env, "farming"),
+            )
+            .unwrap();
+        let pool_b = client
+            .pool_register_external(
+                &admins,
+                &String::from_str(&env, "protocol-b"),
+                &Address::generate(&env),
+                &String::from_str(&env, "staking"),
+            )
+            .unwrap();
+
+        let deposit_a = client
+            .pool_deposit_external(&admins, &internal_pool_id, &pool_a.pool_id, &1_000)
+            .unwrap();
+        let deposit_b = client
+            .pool_deposit_external(&admins, &internal_pool_id, &pool_b.pool_id, &2_000)
+            .unwrap();
+
+        // Pool A: 100 + 40 = 140. Pool B: 250.
+        client.pool_record_yield(&admins, &deposit_a.deposit_id, &100, &500).unwrap();
+        client.pool_record_yield(&admins, &deposit_a.deposit_id, &40, &500).unwrap();
+        client.pool_record_yield(&admins, &deposit_b.deposit_id, &250, &800).unwrap();
+
+        let per_pool_sum: i128 = 140 + 250;
+        assert_eq!(client.pool_get_aggregated_yield(&internal_pool_id), per_pool_sum);
+        assert_eq!(client.pool_claim_all_yields(&internal_pool_id).unwrap(), per_pool_sum);
+
+        // Deposits into an unknown external pool are rejected.
+        assert!(client
+            .try_pool_deposit_external(&admins, &internal_pool_id, &999, &100)
+            .is_err());
+    }
+}

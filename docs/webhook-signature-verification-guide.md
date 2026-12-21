@@ -685,6 +685,6 @@ app.post('/webhooks/quorum', express.raw({ type: 'application/json' }), (req, re
 ## See Also
 
 - [Circuit Breaker implementation](../src/webhook_retry.rs)
-- [Webhook Registry implementation](../src/webhook_registry.rs)
+- [Webhook Registry implementation (source of truth)](../server/src/webhooks/signature.ts). Webhook subscriptions are stored off-chain. The contract does not store them, and the on-chain registry was removed in Issue #2279.
 - [Event Indexing Guide](./event-indexing-guide.md)
 - [Monitoring Guide](./monitoring-guide.md)

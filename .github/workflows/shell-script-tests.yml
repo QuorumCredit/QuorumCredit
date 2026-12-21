@@ -1,0 +1,61 @@
+name: Shell Script Tests
+
+# Lints and regression-tests the deployment gate scripts (#2309, #2310, #2311).
+# Named without "deploy" so it is not subject to the deploy-environment lint.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "scripts/smoke-tests.sh"
+      - "scripts/health-check.sh"
+      - "scripts/monitor-deployment.sh"
+      - "scripts/test_smoke_tests.sh"
+      - "scripts/test_health_check.sh"
+      - "scripts/test_monitor_deployment.sh"
+      - "scripts/lib/fake_http_server.py"
+      - ".github/workflows/shell-script-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/smoke-tests.sh"
+      - "scripts/health-check.sh"
+      - "scripts/monitor-deployment.sh"
+      - "scripts/test_smoke_tests.sh"
+      - "scripts/test_health_check.sh"
+      - "scripts/test_monitor_deployment.sh"
+      - "scripts/lib/fake_http_server.py"
+      - ".github/workflows/shell-script-tests.yml"
+
+jobs:
+  shell-tests:
+    name: Shellcheck and regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y jq bc shellcheck
+
+      - name: Shellcheck deployment scripts
+        run: |
+          shellcheck --severity=warning \
+            scripts/smoke-tests.sh \
+            scripts/health-check.sh \
+            scripts/monitor-deployment.sh \
+            scripts/test_smoke_tests.sh \
+            scripts/test_health_check.sh \
+            scripts/test_monitor_deployment.sh
+
+      - name: Smoke test regression (#2309)
+        run: ./scripts/test_smoke_tests.sh
+
+      - name: Health check regression (#2310)
+        run: ./scripts/test_health_check.sh
+
+      - name: Monitor deployment regression (#2311)
+        run: ./scripts/test_monitor_deployment.sh

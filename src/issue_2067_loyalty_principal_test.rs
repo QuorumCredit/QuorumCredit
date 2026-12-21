@@ -4,7 +4,10 @@
 #![cfg(test)]
 
 use crate::errors::ContractError;
-use crate::loyalty::{benefits_for_tier, claim_anniversary_bonus};
+use crate::loyalty::{
+    apply_loyalty_fee_waiver, apply_loyalty_interest_discount,
+    apply_loyalty_min_stake_discount, benefits_for_tier, claim_anniversary_bonus,
+};
 use crate::types::{
     DataKey, LoanRecord, LoanStatus, LoyaltyRecord, LoyaltyTier, LOYALTY_ANNIVERSARY_PERIOD_SECS,
 };
@@ -216,4 +219,93 @@ fn only_the_borrower_can_initialize_covenants_and_only_admins_can_monitor() {
     ));
     env.mock_all_auths();
     assert_eq!(client.monitor_loan_covenants(&admins, &borrower).loan_id, LOAN_ID);
+}
+
+fn store_loyalty_tier(env: &Env, contract_id: &Address, user: &Address, tier: LoyaltyTier) {
+    env.as_contract(contract_id, || {
+        let record = LoyaltyRecord {
+            user: user.clone(),
+            tier,
+            repayment_count: 20,
+            member_since: 0,
+            last_tier_upgrade_at: 0,
+            last_anniversary_bonus_at: 0,
+            total_benefits_earned: 0,
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::LoyaltyRecord(user.clone()), &record);
+    });
+}
+
+#[test]
+fn loyal_borrower_effective_interest_rate_is_lower_than_bronze() {
+    let (env, contract_id, _) = setup();
+    let bronze = Address::generate(&env);
+    let silver = Address::generate(&env);
+    let gold = Address::generate(&env);
+    store_loyalty_tier(&env, &contract_id, &bronze, LoyaltyTier::Bronze);
+    store_loyalty_tier(&env, &contract_id, &silver, LoyaltyTier::Silver);
+    store_loyalty_tier(&env, &contract_id, &gold, LoyaltyTier::Gold);
+
+    let base_rate: u32 = 1_000;
+    let bronze_rate = env.as_contract(&contract_id, || {
+        apply_loyalty_interest_discount(&env, &bronze, base_rate)
+    });
+    let silver_rate = env.as_contract(&contract_id, || {
+        apply_loyalty_interest_discount(&env, &silver, base_rate)
+    });
+    let gold_rate = env.as_contract(&contract_id, || {
+        apply_loyalty_interest_discount(&env, &gold, base_rate)
+    });
+
+    assert_eq!(bronze_rate, base_rate);
+    assert!(silver_rate < bronze_rate);
+    assert!(gold_rate < silver_rate);
+}
+
+#[test]
+fn loyal_borrower_fee_is_lower_than_bronze() {
+    let (env, contract_id, _) = setup();
+    let bronze = Address::generate(&env);
+    let gold = Address::generate(&env);
+    store_loyalty_tier(&env, &contract_id, &bronze, LoyaltyTier::Bronze);
+    store_loyalty_tier(&env, &contract_id, &gold, LoyaltyTier::Gold);
+
+    let base_fee: i128 = 10_000;
+    let bronze_fee = env.as_contract(&contract_id, || {
+        apply_loyalty_fee_waiver(&env, &bronze, base_fee)
+    });
+    let gold_fee = env.as_contract(&contract_id, || {
+        apply_loyalty_fee_waiver(&env, &gold, base_fee)
+    });
+
+    assert_eq!(bronze_fee, base_fee);
+    assert!(gold_fee < bronze_fee);
+}
+
+#[test]
+fn loyal_borrower_minimum_stake_is_discounted() {
+    let (env, contract_id, _) = setup();
+    let bronze = Address::generate(&env);
+    let silver = Address::generate(&env);
+    let gold = Address::generate(&env);
+    store_loyalty_tier(&env, &contract_id, &bronze, LoyaltyTier::Bronze);
+    store_loyalty_tier(&env, &contract_id, &silver, LoyaltyTier::Silver);
+    store_loyalty_tier(&env, &contract_id, &gold, LoyaltyTier::Gold);
+
+    let base_stake: i128 = 100_000;
+    let bronze_stake = env.as_contract(&contract_id, || {
+        apply_loyalty_min_stake_discount(&env, &bronze, base_stake)
+    });
+    let silver_stake = env.as_contract(&contract_id, || {
+        apply_loyalty_min_stake_discount(&env, &silver, base_stake)
+    });
+    let gold_stake = env.as_contract(&contract_id, || {
+        apply_loyalty_min_stake_discount(&env, &gold, base_stake)
+    });
+
+    assert_eq!(bronze_stake, base_stake);
+    assert!(silver_stake < bronze_stake);
+    assert!(gold_stake < silver_stake);
 }

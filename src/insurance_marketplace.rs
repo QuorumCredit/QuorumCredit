@@ -34,6 +34,20 @@
 //! `instance()`.  This is the same pattern used by loans, vouches, and pools.
 //! Because Soroban persistent storage is shared ledger state, every node in a
 //! validator set (the "multi-instance" deployment) sees the same data.
+//!
+//! ## ABI surface (Issue #2277)
+//!
+//! | Function | Exposed as | Notes |
+//! |---|---|---|
+//! | `register_provider` | `ins_register_provider` | Admin path. |
+//! | `add_product` | `ins_add_product` | Admin path. |
+//! | `fetch_quote` | `ins_fetch_quote` | Borrower quote, uses the premium schedule. |
+//! | `accept_quote` | `ins_accept_quote` | Borrower. |
+//! | `file_claim` | `ins_file_claim` | Borrower. |
+//! | `approve_claim` / `reject_claim` / `pay_claim` | `ins_approve_claim` / `ins_reject_claim` / `ins_pay_claim` | Admin-gated. |
+//! | `get_provider` | `ins_get_provider` | Read-only. |
+//! | `get_product` / `get_quote` / `get_claim` | `ins_get_product` / `ins_get_quote` / `ins_get_claim` | Read-only. |
+//! | `load_provider` / `load_product` / `load_quote` / `load_claim` | *internal* | Storage helpers that return typed not-found errors. The read-only `ins_get_*` wrappers above return `Option` for clients. |
 
 use crate::errors::ContractError;
 use crate::types::{

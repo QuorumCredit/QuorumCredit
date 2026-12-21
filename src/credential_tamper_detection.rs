@@ -26,7 +26,17 @@ pub struct MetadataVersion {
     pub modified_by: Address,
 }
 
-/// Represents a tamper alert event
+/// Represents a tamper alert event.
+///
+/// # Fields
+/// - `credential_id`: The credential whose metadata was found to be tampered with.
+/// - `detected_at`: Ledger timestamp (seconds) at which the tampering was detected.
+/// - `expected_hash`: The hash recorded in the credential's `VersionedMetadata`
+///   (the trusted value).
+/// - `actual_hash`: The hash recomputed from the current metadata contents
+///   (the untrusted value). A mismatch between `expected_hash` and `actual_hash`
+///   is what constitutes tampering.
+/// - `detector`: The address that performed the detection and recorded the alert.
 #[contracttype]
 pub struct TamperAlert {
     pub credential_id: BytesN<32>,
@@ -36,7 +46,18 @@ pub struct TamperAlert {
     pub detector: Address,
 }
 
-/// Represents forensic metadata history
+/// Represents forensic metadata history for a credential.
+///
+/// # Format
+/// - `credential_id`: The credential this forensic record belongs to.
+/// - `versions`: The ordered metadata version history, from oldest to newest
+///   (index 0 is the initial version, the last entry is the most recent).
+/// - `tampering_events`: All recorded `TamperAlert`s for the credential, in the
+///   order they were detected (oldest detection first).
+/// - `created_at`: Ledger timestamp of the credential's last metadata modification
+///   at the time the history was assembled.
+/// - `last_checked_at`: Ledger timestamp at which this forensic history was
+///   generated/checked.
 #[contracttype]
 pub struct ForensicHistory {
     pub credential_id: BytesN<32>,
@@ -197,4 +218,50 @@ pub fn get_version_history_page(
     }
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::Env;
+
+    #[test]
+    fn test_tampered_metadata_produces_alert() {
+        let env = Env::default();
+        let issuer = Address::generate(&env);
+        let detector = Address::generate(&env);
+        let credential_id = BytesN::from_array(&env, &[7u8; 32]);
+        let metadata = String::from_str(&env, "original-metadata");
+
+        let mut versioned =
+            create_versioned_metadata(&env, credential_id.clone(), metadata, issuer)
+                .expect("metadata creation should succeed");
+
+        // Untampered metadata should not be flagged.
+        assert!(!detect_metadata_tampering(&env, &versioned).unwrap());
+
+        let expected_hash = versioned.hash.clone();
+
+        // Simulate tampering by mutating the metadata without updating the hash.
+        versioned.metadata = String::from_str(&env, "tampered-metadata");
+
+        assert!(detect_metadata_tampering(&env, &versioned).unwrap());
+
+        let actual_hash = compute_metadata_hash(&env, &versioned.metadata);
+        assert_ne!(expected_hash, actual_hash);
+
+        let alert = record_tamper_alert(
+            &env,
+            credential_id.clone(),
+            expected_hash.clone(),
+            actual_hash.clone(),
+            detector.clone(),
+        );
+
+        assert_eq!(alert.credential_id, credential_id);
+        assert_eq!(alert.expected_hash, expected_hash);
+        assert_eq!(alert.actual_hash, actual_hash);
+        assert_eq!(alert.detector, detector);
+    }
 }

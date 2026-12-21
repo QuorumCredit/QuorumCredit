@@ -124,6 +124,18 @@ pub fn get_referrer_by_code(env: Env, code: BytesN<32>) -> Option<Address> {
         .get(&DataKey::ReferralCodeOwner(code))
 }
 
+/// Issue #2236: Look up the referrer who owns a given referral code,
+/// returning `ContractError::ReferralCodeNotFound` when the code is unknown.
+pub fn get_referrer_by_code_checked(
+    env: Env,
+    code: BytesN<32>,
+) -> Result<Address, ContractError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ReferralCodeOwner(code))
+        .ok_or(ContractError::ReferralCodeNotFound)
+}
+
 /// Issue #1247: Distribute a referral reward to the referrer of `borrower`.
 ///
 /// Called internally from the repayment path on the **first** repayment of a
@@ -173,11 +185,7 @@ pub fn distribute_referral_reward(
     }
 
     // Deduct from yield reserve — silently skip if insufficient.
-    let reserve: i128 = env
-        .storage()
-        .persistent()
-        .get(&DataKey::YieldReserve)
-        .unwrap_or(0);
+    let reserve = crate::loan::get_yield_reserve_balance(env.clone());
     if reserve < reward {
         // Issue #2062: record the unpaid amount so the referrer can claim it
         // later, and emit an event so indexers can see the skip.
@@ -269,11 +277,7 @@ pub fn claim_pending_referral_reward(
         return Ok(0);
     }
 
-    let reserve: i128 = env
-        .storage()
-        .persistent()
-        .get(&DataKey::YieldReserve)
-        .unwrap_or(0);
+    let reserve = crate::loan::get_yield_reserve_balance(env.clone());
     if reserve < pending {
         return Err(ContractError::InsufficientFunds);
     }
