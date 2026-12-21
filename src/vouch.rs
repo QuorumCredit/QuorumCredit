@@ -14,6 +14,10 @@ use crate::types::{
 };
 use soroban_sdk::{panic_with_error, symbol_short, token, Address, BytesN, Env, String, Vec};
 
+/// Maximum number of borrowers accepted by one batch_vouch call.
+/// Kept in line with batch_loan_status to bound transaction resource usage.
+pub const MAX_BATCH_VOUCH_SIZE: u32 = 100;
+
 /// Verify that an active bridge is registered for `chain_id`.
 /// Returns `InvalidChain` if no active bridge record exists.
 pub(crate) fn validate_bridge(env: &Env, chain_id: u32) -> Result<(), ContractError> {
@@ -461,8 +465,14 @@ pub fn batch_vouch(
     voucher.require_auth();
     require_not_thawing(&env)?;
 
-    if borrowers.is_empty() || borrowers.len() != stakes.len() {
-        return Err(ContractError::InsufficientFunds);
+    if borrowers.is_empty() {
+        return Err(ContractError::EmptyBatch);
+    }
+    if borrowers.len() > MAX_BATCH_VOUCH_SIZE {
+        return Err(ContractError::BatchTooLarge);
+    }
+    if borrowers.len() != stakes.len() {
+        return Err(ContractError::BatchLengthMismatch);
     }
 
     let cfg = VouchConfig::load(&env);
