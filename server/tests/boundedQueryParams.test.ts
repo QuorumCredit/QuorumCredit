@@ -38,7 +38,11 @@ describe("parseBoundedInt (#2086)", () => {
 });
 
 function fakeReq(url: string, headers: Record<string, string> = {}): IncomingMessage {
-  return { url, method: "GET", headers: { host: "internal", ...headers } } as unknown as IncomingMessage;
+  return {
+    url,
+    method: "GET",
+    headers: { host: "internal", ...headers },
+  } as unknown as IncomingMessage;
 }
 
 // Issue #2285: operator routes are gated; use an operator-role token for these checks.
@@ -88,12 +92,14 @@ describe("routes apply bounded query parameters (#2086)", () => {
 
   it("/auth/tokens/warnings/recent bounds limit", async () => {
     const spy = vi.spyOn(tokenExpirationMonitor, "getRecentWarnings").mockReturnValue([]);
-    handleHttpRequest(
-      fakeReq("/auth/tokens/warnings/recent?limit=1e9", operatorAuth),
+    const admin = issueToken("test-secret", "ops-admin", 60, undefined, undefined, "admin");
+    await handleHttpRequest(
+      fakeReq("/auth/tokens/warnings/recent?limit=1e9", {
+        authorization: `Bearer ${admin.token}`,
+      }),
       fakeRes(),
       ctx
     );
-    await flush();
     expect(spy).toHaveBeenLastCalledWith(200);
   });
 

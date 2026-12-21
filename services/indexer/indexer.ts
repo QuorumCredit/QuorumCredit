@@ -28,7 +28,7 @@
  */
 
 import express from 'express';
-import { rpc, scValToNative } from '@stellar/stellar-sdk';
+import { rpc, scValToNative, StrKey } from '@stellar/stellar-sdk';
 import { config } from 'dotenv';
 import { EventEmitter } from 'events';
 import fs from 'fs';
@@ -109,9 +109,22 @@ class EventIndexer extends EventEmitter {
   constructor(options: { allowRebuild?: boolean } = {}) {
     super();
 
-    this.rpcUrl = process.env.RPC_URL || 'https://soroban-testnet.stellar.org:443';
-    this.contractId = process.env.CONTRACT_ID || '';
-    this.networkPassphrase = process.env.NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015';
+    const contractId = process.env.CONTRACT_ID?.trim();
+    if (!contractId || !StrKey.isValidContract(contractId)) {
+      throw new Error('CONTRACT_ID must be a valid Stellar contract address (C...).');
+    }
+    const rpcUrl = process.env.RPC_URL?.trim();
+    if (!rpcUrl) {
+      throw new Error('RPC_URL is required; set it explicitly for the intended network.');
+    }
+    const networkPassphrase = process.env.NETWORK_PASSPHRASE;
+    if (!networkPassphrase?.trim()) {
+      throw new Error('NETWORK_PASSPHRASE is required; set it explicitly for the intended network.');
+    }
+
+    this.rpcUrl = rpcUrl;
+    this.contractId = contractId;
+    this.networkPassphrase = networkPassphrase;
     this.dbPath = path.join(__dirname, 'events.db.json');
     this.cursorPath = path.join(__dirname, 'cursor.json');
     this.allowRebuild = options.allowRebuild || false;
@@ -735,7 +748,10 @@ async function main() {
 
 // Run if this file is executed directly
 if (require.main === module) {
-  main().catch(console.error);
+  main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 }
 
 export { EventIndexer, createAPIServer };

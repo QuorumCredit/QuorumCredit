@@ -6,6 +6,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { FacetedSearchService, SearchQuery } from "../search/facetedSearch.js";
+import { parseBoundedIntStrict } from "./queryParams.js";
 
 export interface SearchRoutesContext {
   searchService: FacetedSearchService;
@@ -146,8 +147,12 @@ async function handleSearchPatterns(
 ): Promise<void> {
   try {
     const url = new URL(req.url ?? "", "http://internal");
-    const limitParam = url.searchParams.get("limit");
-    const limit = limitParam ? Math.min(parseInt(limitParam, 10), 100) : 10;
+    const limit = parseBoundedIntStrict(url.searchParams.get("limit"), 1, 100, 10);
+    if (limit === null) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid limit query parameter" }));
+      return;
+    }
 
     const patterns = ctx.searchService.getTopSearchPatterns(limit);
 

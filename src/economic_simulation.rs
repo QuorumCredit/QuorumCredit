@@ -1,4 +1,9 @@
 /// Economic Model Simulation Testing Module (Issue #1184)
+///
+/// Off-chain analysis only. This module is compiled solely with the
+/// `economic-simulation` cargo feature (Issue #2280) and is not part of the
+/// deployed contract build. Run its tests with:
+///   cargo test --features economic-simulation --lib economic_simulation
 /// This module implements Monte Carlo simulation for loan portfolio analysis,
 /// including stress testing under various economic scenarios.
 

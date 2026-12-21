@@ -787,7 +787,19 @@ pub enum DataKey {
     AuctionBid(u64, Address),
     /// auction_id → AuctionSettlement
     AuctionSettlement(u64),
-    
+
+    // ── Issue #1628: Proof-of-work admission control ─────────────────────────
+    /// Current proof-of-work difficulty (u32)
+    ProofOfWorkDifficulty,
+    /// Rolling history of (timestamp, old_difficulty, new_difficulty)
+    ProofOfWorkDifficultyHistory,
+    /// (holder, nonce) → true once a proof-of-work nonce has been consumed
+    ProofOfWorkNonceUsed(Address, u64),
+    /// Operations counted since the last difficulty adjustment (u32)
+    ProofOfWorkOperationCount,
+    /// Ledger timestamp of the last difficulty adjustment (u64)
+    ProofOfWorkLastAdjustment,
+
     // ── Issue #978: Liquidity Farming ─────────────────────────────────────
     /// pool_id → LiquidityFarmPool
     FarmPool(u64),
@@ -1016,7 +1028,10 @@ pub enum DataKey {
     RefinanceChainCount(Address),
     /// borrower → u64: timestamp of the most recent refinance
     LastRefinancedAt(Address),
-    // Issue #111: Per-subject webhook subscription limit override
+    // Issue #111: Per-subject webhook subscription limit override.
+    // No code writes this key since #2279 removed the on-chain webhook
+    // registry (subscriptions live off-chain). Keep the variant: removing it
+    // would shift the discriminants of the keys below and break stored data.
     WebhookLimit,
     // Issue #112: Off-chain sub-system health sentinels
     PubSubHealthy,              // bool: true when PubSub relay last checked in successfully

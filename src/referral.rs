@@ -185,11 +185,7 @@ pub fn distribute_referral_reward(
     }
 
     // Deduct from yield reserve — silently skip if insufficient.
-    let reserve: i128 = env
-        .storage()
-        .persistent()
-        .get(&DataKey::YieldReserve)
-        .unwrap_or(0);
+    let reserve = crate::loan::get_yield_reserve_balance(env.clone());
     if reserve < reward {
         // Issue #2062: record the unpaid amount so the referrer can claim it
         // later, and emit an event so indexers can see the skip.
@@ -281,11 +277,7 @@ pub fn claim_pending_referral_reward(
         return Ok(0);
     }
 
-    let reserve: i128 = env
-        .storage()
-        .persistent()
-        .get(&DataKey::YieldReserve)
-        .unwrap_or(0);
+    let reserve = crate::loan::get_yield_reserve_balance(env.clone());
     if reserve < pending {
         return Err(ContractError::InsufficientFunds);
     }

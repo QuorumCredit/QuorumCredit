@@ -90,11 +90,7 @@ pub fn update_bridged_token_balance(
     token: &Address,
     amount: i128,
 ) -> Result<(), ContractError> {
-    let current: i128 = env
-        .storage()
-        .instance()
-        .get(&DataKey::BridgedTokenBalance(token.clone()))
-        .unwrap_or(0);
+    let current: i128 = crate::key_storage::read_bridged_token_balance(env, token).unwrap_or(0);
 
     let new_balance = current
         .checked_add(amount)
@@ -104,19 +100,14 @@ pub fn update_bridged_token_balance(
         return Err(ContractError::InsufficientFunds);
     }
 
-    env.storage()
-        .instance()
-        .set(&DataKey::BridgedTokenBalance(token.clone()), &new_balance);
+    crate::key_storage::write_bridged_token_balance(env, token, new_balance);
 
     Ok(())
 }
 
 /// Get the current balance of a bridged token.
 pub fn get_bridged_token_balance(env: &Env, token: &Address) -> i128 {
-    env.storage()
-        .instance()
-        .get(&DataKey::BridgedTokenBalance(token.clone()))
-        .unwrap_or(0)
+    crate::key_storage::read_bridged_token_balance(env, token).unwrap_or(0)
 }
 
 /// Update the price of a bridged token (called by oracle or admin).
@@ -238,19 +229,14 @@ pub fn set_token_liquidity_tier(
         return Err(ContractError::InvalidAmount);
     }
 
-    env.storage()
-        .instance()
-        .set(&DataKey::TokenLiquidityTier(token.clone()), &tier);
+    crate::key_storage::write_token_liquidity_tier(env, token, tier);
 
     Ok(())
 }
 
 /// Get the liquidity tier for a token.
 pub fn get_token_liquidity_tier(env: &Env, token: &Address) -> u32 {
-    env.storage()
-        .instance()
-        .get(&DataKey::TokenLiquidityTier(token.clone()))
-        .unwrap_or(0) // Default to tier 0 (high liquidity)
+    crate::key_storage::read_token_liquidity_tier(env, token).unwrap_or(0) // Default to tier 0 (high liquidity)
 }
 
 /// Set the yield bonus for each liquidity tier.
