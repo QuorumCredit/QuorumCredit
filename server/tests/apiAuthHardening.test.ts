@@ -191,7 +191,8 @@ describe("operational routes require an operator credential (#2285)", () => {
 
   it.each(OPERATOR_ROUTES)("%s %s refuses an X-Api-Key without an operator role", async (method, path) => {
     const res = await call(method, path, { "x-api-key": PLAIN_KEY });
-    expect(res.status).toBe(403);
+    // /auth/* management routes accept only a signed bearer token (#2281), so an API key is unauthenticated there.
+    expect(res.status).toBe(path.startsWith("/auth/") ? 401 : 403);
   });
 
   it("refuses an unknown X-Api-Key", async () => {
@@ -301,7 +302,7 @@ describe("token monitor HTTP responses never expose keys (#2287)", () => {
     expect(failed.status).toBe(401);
 
     const status = await fetch(`${baseUrl}/auth/tokens/status`, {
-      headers: { authorization: bearer(undefined, "operator") },
+      headers: { authorization: bearer(undefined, "admin") },
     });
     expect(status.status).toBe(200);
     expect(await status.text()).not.toContain(guess);
@@ -313,15 +314,16 @@ describe("token monitor HTTP responses never expose keys (#2287)", () => {
     const { jti } = (await issued.json()) as { jti: string };
     const subject = apiKeySubject(SECRET, OPERATOR_KEY);
 
-    const operator = { authorization: bearer(undefined, "operator") };
-    const info = await fetch(`${baseUrl}/auth/tokens/${jti}/info`, { headers: operator });
+    // /auth/* routes are admin-only (#2281), so these reads use an admin token.
+    const admin = { authorization: bearer(undefined, "admin") };
+    const info = await fetch(`${baseUrl}/auth/tokens/${jti}/info`, { headers: admin });
     expect(info.status).toBe(200);
     const infoText = await info.text();
     expect(infoText).not.toContain("subject");
     expect(infoText).not.toContain(subject);
     expect(infoText).not.toContain(OPERATOR_KEY);
 
-    const status = await fetch(`${baseUrl}/auth/tokens/status`, { headers: operator });
+    const status = await fetch(`${baseUrl}/auth/tokens/status`, { headers: admin });
     const statusText = await status.text();
     expect(statusText).not.toContain(subject);
     expect(statusText).not.toContain(OPERATOR_KEY);
