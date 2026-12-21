@@ -10,6 +10,25 @@
 //! - Rate is capped at `rate_cap_bps` and floored at `rate_floor_bps`.
 //! - Rate changes are snapshotted for off-chain analysis.
 //! - Admins can update the configuration via `set_utilization_rate_config`.
+//!
+//! ## ABI surface (Issue #2276)
+//!
+//! Every public function in this module is either exposed through the
+//! `QuorumCreditContract` ABI or documented here as internal:
+//!
+//! | Function | Exposed as | Notes |
+//! |---|---|---|
+//! | `calculate_utilization_rate` | `calculate_utilization_rate` | Pure rate preview for a given loans/capital pair. |
+//! | `compute_protocol_utilization` | `get_protocol_utilization` | Read-only aggregate of loans and vouched stake. |
+//! | `snapshot_utilization_rate` | `snapshot_utilization_rate` | Admin-free write of a snapshot. |
+//! | `get_current_utilization_rate` | `get_current_utilization_rate` | Read-only. |
+//! | `get_utilization_rate_snapshot` | `get_utilization_rate_snapshot` | Read-only. |
+//! | `get_utilization_rate_config` | `get_utilization_rate_config` | Read-only. |
+//! | `set_utilization_rate_config` | `set_utilization_rate_config` | Admin-gated. |
+//! | `load_utilization_rate_config` | *internal* | Storage helper used by the calculations above. The ABI reads the same data through `get_utilization_rate_config`. |
+//!
+//! The `load_*` helper is intentionally not exposed: it only applies the
+//! default config when storage is empty, which the public getter already does.
 
 use crate::errors::ContractError;
 use crate::helpers::{require_admin_approval, require_not_paused};
@@ -295,6 +314,27 @@ mod tests {
             .max(cfg.rate_floor_bps)
             .min(cfg.rate_cap_bps);
         assert_eq!(at_double, expected);
+    }
+
+    /// Issue #2276: the wrappers exposed through the contract ABI must agree
+    /// with the module functions they delegate to.
+    #[test]
+    fn test_abi_wrappers_match_module_functions() {
+        use crate::QuorumCreditContractClient;
+
+        let env = Env::default();
+        let contract_id = env.register(QuorumCreditContract, ());
+        let client = QuorumCreditContractClient::new(&env, &contract_id);
+
+        let capital: i128 = 1_000_000;
+        let outstanding: i128 = 800_000;
+        assert_eq!(
+            client.calculate_utilization_rate(&outstanding, &capital),
+            rate_for(&env, &contract_id, outstanding, capital)
+        );
+
+        // With no loans and no vouches recorded, the protocol aggregate is zero.
+        assert_eq!(client.get_protocol_utilization(), (0, 0, 0));
     }
 
     /// Issue #2116: the multiplication by 10,000 must not overflow even for

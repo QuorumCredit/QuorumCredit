@@ -1028,7 +1028,10 @@ pub enum DataKey {
     RefinanceChainCount(Address),
     /// borrower → u64: timestamp of the most recent refinance
     LastRefinancedAt(Address),
-    // Issue #111: Per-subject webhook subscription limit override
+    // Issue #111: Per-subject webhook subscription limit override.
+    // No code writes this key since #2279 removed the on-chain webhook
+    // registry (subscriptions live off-chain). Keep the variant: removing it
+    // would shift the discriminants of the keys below and break stored data.
     WebhookLimit,
     // Issue #112: Off-chain sub-system health sentinels
     PubSubHealthy,              // bool: true when PubSub relay last checked in successfully

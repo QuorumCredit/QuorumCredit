@@ -78,8 +78,9 @@ pub mod loyalty;
 pub mod liquidity_farming;
 // Issue #110 — circuit breaker for webhook delivery
 pub mod webhook_retry;
-// Issue #111 — max webhook subscriptions per caller
-pub mod webhook_registry;
+// Issue #111 / #2279 — webhook subscriptions are stored and enforced off-chain
+// (server/src/webhooks/signature.ts). The on-chain registry was removed because
+// no ABI entrypoint reached it and the off-chain service never read it.
 // Issues #1607, #1609, #1610, #1611 — attestor analytics and quorum slice monitoring
 pub mod attestor_analytics;
 // Issue #2001 — loan covenant monitoring (LTV, DTI, payment schedule, activity,
@@ -4950,6 +4951,18 @@ impl QuorumCreditContract {
         dynamic_interest::get_utilization_rate_config(env)
     }
 
+    /// Preview the effective rate (bps) for a hypothetical loan/capital pair
+    /// using the current utilization config. Read-only (Issue #2276).
+    pub fn calculate_utilization_rate(env: Env, outstanding_loans: i128, total_capital: i128) -> i128 {
+        dynamic_interest::calculate_utilization_rate(&env, outstanding_loans, total_capital)
+    }
+
+    /// Protocol-wide `(outstanding_loans, total_capital, utilization_bps)`
+    /// aggregated from active loans and vouched stake. Read-only (Issue #2276).
+    pub fn get_protocol_utilization(env: Env) -> (i128, i128, i128) {
+        dynamic_interest::compute_protocol_utilization(&env)
+    }
+
     // ── Issue #1245: Loyalty Program with Tiered Rewards ──────────────────────
 
     /// Get the loyalty tier for a user.
@@ -5430,6 +5443,11 @@ impl QuorumCreditContract {
         referral::claim_pending_referral_reward(env, referrer, token)
     }
 
+    /// Read a provider record (Issue #2277).
+    pub fn ins_get_provider(env: Env, provider_id: u64) -> Option<InsuranceProvider> {
+        insurance_marketplace::get_provider(env, provider_id)
+    }
+
     /// Read a product record.
     pub fn ins_get_product(env: Env, product_id: u64) -> Option<InsuranceProduct> {
         insurance_marketplace::get_product(env, product_id)
@@ -5443,6 +5461,128 @@ impl QuorumCreditContract {
     /// Read a claim record.
     pub fn ins_get_claim(env: Env, claim_id: u64) -> Option<InsuranceClaim> {
         insurance_marketplace::get_claim(env, claim_id)
+    }
+
+    // ── Issue #2278: External pool composability ─────────────────────────────
+    // State-changing entrypoints are paused-gated and admin-gated, because the
+    // pool module only does bookkeeping and nothing else protects TVL/yield
+    // records. Read-only entrypoints are open.
+
+    /// Admin: register an external DeFi pool for composition.
+    pub fn pool_register_external(
+        env: Env,
+        admin_signers: Vec<Address>,
+        protocol_name: String,
+        pool_contract: Address,
+        strategy_type: String,
+    ) -> Result<pool_composability::ExternalPoolInterface, ContractError> {
+        helpers::require_not_paused(&env)?;
+        helpers::require_admin_approval(&env, &admin_signers);
+        pool_composability::register_external_pool(&env, protocol_name, pool_contract, strategy_type)
+    }
+
+    /// Admin: record a deposit of `amount` from an internal pool into an active external pool.
+    pub fn pool_deposit_external(
+        env: Env,
+        admin_signers: Vec<Address>,
+        internal_pool_id: u64,
+        external_pool_id: u64,
+        amount: i128,
+    ) -> Result<pool_composability::ExternalPoolDeposit, ContractError> {
+        helpers::require_not_paused(&env)?;
+        helpers::require_admin_approval(&env, &admin_signers);
+        pool_composability::deposit_to_external_pool(&env, internal_pool_id, external_pool_id, amount)
+    }
+
+    /// Admin: record yield earned on an existing external deposit.
+    pub fn pool_record_yield(
+        env: Env,
+        admin_signers: Vec<Address>,
+        deposit_id: u64,
+        amount: i128,
+        apy_bps: u32,
+    ) -> Result<pool_composability::YieldEarning, ContractError> {
+        helpers::require_not_paused(&env)?;
+        helpers::require_admin_approval(&env, &admin_signers);
+        pool_composability::record_yield_earning(&env, deposit_id, amount, apy_bps)
+    }
+
+    /// Admin: snapshot the portfolio allocation for an internal pool.
+    pub fn pool_create_snapshot(
+        env: Env,
+        admin_signers: Vec<Address>,
+        internal_pool_id: u64,
+        total_value: i128,
+    ) -> Result<pool_composability::PoolPortfolioSnapshot, ContractError> {
+        helpers::require_not_paused(&env)?;
+        helpers::require_admin_approval(&env, &admin_signers);
+        pool_composability::create_portfolio_snapshot(&env, internal_pool_id, total_value)
+    }
+
+    /// Admin: deactivate an external pool so it accepts no new deposits.
+    pub fn pool_deactivate(
+        env: Env,
+        admin_signers: Vec<Address>,
+        pool_id: u64,
+    ) -> Result<(), ContractError> {
+        helpers::require_not_paused(&env)?;
+        helpers::require_admin_approval(&env, &admin_signers);
+        pool_composability::deactivate_pool(&env, pool_id)
+    }
+
+    /// Admin: set how long an external pool may go unreported before it is stale.
+    pub fn pool_set_freshness_window(
+        env: Env,
+        admin_signers: Vec<Address>,
+        seconds: u64,
+    ) -> Result<(), ContractError> {
+        helpers::require_not_paused(&env)?;
+        helpers::require_admin_approval(&env, &admin_signers);
+        pool_composability::set_freshness_window(&env, seconds)
+    }
+
+    /// Read-only sum of yield recorded across an internal pool's external
+    /// deposits. It does not transfer or reset anything.
+    pub fn pool_claim_all_yields(env: Env, internal_pool_id: u64) -> Result<i128, ContractError> {
+        pool_composability::claim_all_yields(&env, internal_pool_id)
+    }
+
+    /// Read-only aggregated yield for an internal pool.
+    pub fn pool_get_aggregated_yield(env: Env, internal_pool_id: u64) -> i128 {
+        pool_composability::get_aggregated_yield(&env, internal_pool_id)
+    }
+
+    /// Read-only allocation of an internal pool across its external deposits.
+    pub fn pool_get_allocation(env: Env, internal_pool_id: u64) -> Vec<pool_composability::PoolAllocation> {
+        pool_composability::get_portfolio_allocation(&env, internal_pool_id)
+    }
+
+    /// Read-only list of active external pools, each flagged `stale` when unreported.
+    pub fn pool_get_active_pools(env: Env) -> Vec<pool_composability::ExternalPoolStatus> {
+        pool_composability::get_active_pools(&env)
+    }
+
+    /// Read-only lookup of one external pool.
+    pub fn pool_get_external(
+        env: Env,
+        pool_id: u64,
+    ) -> Result<pool_composability::ExternalPoolInterface, ContractError> {
+        pool_composability::get_external_pool(&env, pool_id)
+    }
+
+    /// Read-only total value across non-stale external pools.
+    pub fn pool_get_total_tvl(env: Env) -> i128 {
+        pool_composability::get_total_external_tvl(&env)
+    }
+
+    /// Read-only weighted average APY (bps) for an internal pool.
+    pub fn pool_weighted_avg_apy(env: Env, internal_pool_id: u64) -> Result<u32, ContractError> {
+        pool_composability::calculate_weighted_avg_apy(&env, internal_pool_id)
+    }
+
+    /// Read-only freshness window in seconds.
+    pub fn pool_get_freshness_window(env: Env) -> u64 {
+        pool_composability::get_freshness_window(&env)
     }
 
     // ── Issue #1607-1611: Attestor Analytics and Quorum Slice Monitoring ────────
