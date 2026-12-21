@@ -235,7 +235,7 @@ export async function handleHttpRequest(
   const url = new URL(req.url ?? "", "http://internal");
   const required = requiredManagementRole(req.method, url.pathname);
   if (required === null) {
-    dispatchHttpRequest(req, res, ctx);
+    dispatchOperatorGated(req, res, ctx);
     return;
   }
 
@@ -260,12 +260,15 @@ export async function handleHttpRequest(
   }
 }
 
-function dispatchHttpRequest(
+/**
+ * Issue #2285: operational and reporting routes require an operator credential.
+ * Management routes are already checked by handleHttpRequest before dispatch.
+ */
+function dispatchOperatorGated(
   req: IncomingMessage,
   res: ServerResponse,
   ctx: RouteContext
 ): void {
-  // Issue #2285: operational and reporting routes require an operator credential.
   // The check is async (token verification), so dispatch continues only on success.
   const pathname = new URL(req.url ?? "", "http://internal").pathname;
   if (isOperatorRoute(req.method ?? "GET", pathname)) {
