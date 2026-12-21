@@ -44,6 +44,8 @@ pub mod reputation;
 pub mod types;
 pub mod vouch;
 pub mod vouch_reputation;
+// Issue #2272 — proof-of-work admission control (previously never compiled)
+pub mod proof_of_work;
 pub mod zk_snarks;
 pub mod collateral_pool;
 pub mod syndication;
@@ -5736,6 +5738,62 @@ impl QuorumCreditContract {
         older_than_timestamp: u64,
     ) -> Result<u32, ContractError> {
         audit_trail_compression::compress_audit_trail(&env, &credential_id, older_than_timestamp)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Issue #2272: Proof-of-work admission control (proof_of_work.rs)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /// Pure check: does `nonce` meet `difficulty`? Does not consume the nonce.
+    pub fn verify_pow(env: Env, nonce: u64, difficulty: u32) -> Result<bool, ContractError> {
+        proof_of_work::verify_pow(&env, nonce, difficulty)
+    }
+
+    /// Current proof-of-work difficulty.
+    pub fn get_pow_difficulty(env: Env) -> u32 {
+        proof_of_work::get_pow_difficulty(&env)
+    }
+
+    /// Admin: set the proof-of-work difficulty.
+    pub fn set_pow_difficulty(
+        env: Env,
+        admin_signers: Vec<Address>,
+        difficulty: u32,
+    ) -> Result<(), ContractError> {
+        helpers::require_admin_approval(&env, &admin_signers);
+        proof_of_work::set_pow_difficulty(&env, difficulty)
+    }
+
+    /// Proof-of-work gate for credential operations. The holder must authorize
+    /// the call. A nonce that does not meet the current difficulty is rejected
+    /// with `InsufficientProofOfWork` and is not consumed; a valid nonce is
+    /// consumed so it cannot be replayed (`NonceAlreadyUsed` on reuse).
+    pub fn require_pow_for_operation(
+        env: Env,
+        holder: Address,
+        nonce: u64,
+    ) -> Result<(), ContractError> {
+        holder.require_auth();
+        if proof_of_work::require_pow_for_operation(&env, &holder, nonce)? {
+            Ok(())
+        } else {
+            Err(ContractError::InsufficientProofOfWork)
+        }
+    }
+
+    /// History of (timestamp, old_difficulty, new_difficulty) changes (last 100).
+    pub fn get_pow_difficulty_history(env: Env) -> Vec<(u64, u32, u32)> {
+        proof_of_work::get_pow_difficulty_history(&env)
+    }
+
+    /// Whether `nonce` has already been consumed by `holder`.
+    pub fn is_nonce_used(env: Env, holder: Address, nonce: u64) -> bool {
+        proof_of_work::is_nonce_used(&env, &holder, nonce)
+    }
+
+    /// Operations counted since the last difficulty adjustment.
+    pub fn get_operation_count(env: Env) -> u32 {
+        proof_of_work::get_operation_count(&env)
     }
 
     // ─────────────────────────────────────────────────────────────────────────

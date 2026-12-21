@@ -932,6 +932,14 @@ EmergencyBypassNotAuthorised = 131,
     InvalidRateLimitWindow = 265,
     /// Entry point is not yet implemented; the feature is scaffolded but not built.
     NotImplemented = 270,
+
+    // ── Issue #1628 / #2272: Proof-of-work admission control ─────────────────
+    /// The requested proof-of-work difficulty is outside MIN..=MAX_POW_DIFFICULTY.
+    InvalidDifficulty = 271,
+    /// This (holder, nonce) proof-of-work nonce has already been consumed.
+    NonceAlreadyUsed = 272,
+    /// The supplied nonce does not meet the current proof-of-work difficulty.
+    InsufficientProofOfWork = 273,
 }
 
 #[cfg(test)]
