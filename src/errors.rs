@@ -377,6 +377,10 @@ pub fn contract_error_meta(env: &Env, err: ContractError) -> (String, String) {
             String::from_str(env, "BatchTooLarge"),
             String::from_str(env, "Batch exceeds the maximum number of operations."),
         ),
+        ContractError::BatchLengthMismatch => (
+            String::from_str(env, "BatchLengthMismatch"),
+            String::from_str(env, "Borrower and stake counts must match."),
+        ),
         ContractError::BatchNotFound => (
             String::from_str(env, "BatchNotFound"),
             String::from_str(env, "No credential batch exists for this id."),
@@ -940,6 +944,8 @@ EmergencyBypassNotAuthorised = 131,
     NonceAlreadyUsed = 297,
     /// The supplied nonce does not meet the current proof-of-work difficulty.
     InsufficientProofOfWork = 298,
+    /// Borrower and stake vectors supplied to a batch operation have different lengths.
+    BatchLengthMismatch = 299,
 
     // ── Codes restored after being dropped from this enum ──
     BondAlreadyActive = 275,

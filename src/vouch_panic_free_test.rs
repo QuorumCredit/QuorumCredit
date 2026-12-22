@@ -105,6 +105,40 @@ fn test_batch_vouch_with_mismatched_lengths_returns_typed_error() {
     assert_eq!(
         s.client
             .try_batch_vouch(&voucher, &borrowers, &stakes, &s.token, &None),
-        Err(Ok(ContractError::InsufficientFunds)),
+        Err(Ok(ContractError::BatchLengthMismatch)),
+    );
+}
+
+
+#[test]
+fn test_batch_vouch_rejects_empty_input() {
+    let s = setup();
+    let voucher = Address::generate(&s.env);
+    let borrowers = Vec::new(&s.env);
+    let stakes = Vec::new(&s.env);
+
+    assert_eq!(
+        s.client
+            .try_batch_vouch(&voucher, &borrowers, &stakes, &s.token, &None),
+        Err(Ok(ContractError::EmptyBatch)),
+    );
+}
+
+#[test]
+fn test_batch_vouch_rejects_more_than_maximum_batch_size() {
+    let s = setup();
+    let voucher = Address::generate(&s.env);
+    let mut borrowers = Vec::new(&s.env);
+    let mut stakes = Vec::new(&s.env);
+
+    for _ in 0..=crate::vouch::MAX_BATCH_VOUCH_SIZE {
+        borrowers.push_back(Address::generate(&s.env));
+        stakes.push_back(1_000_000i128);
+    }
+
+    assert_eq!(
+        s.client
+            .try_batch_vouch(&voucher, &borrowers, &stakes, &s.token, &None),
+        Err(Ok(ContractError::BatchTooLarge)),
     );
 }
