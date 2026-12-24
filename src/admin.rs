@@ -1146,16 +1146,15 @@ pub fn withdraw_slash_treasury(
     }
     assert!(amount > 0, "amount must be greater than zero");
 
-    let balance: i128 = env
-        .storage()
-        .instance()
-        .get(&DataKey::SlashTreasury)
-        .unwrap_or(0);
+    let balance = match crate::helpers::slash_treasury_balance(&env) {
+        Ok(balance) => balance,
+        Err(err) => panic_with_error!(&env, err),
+    };
     assert!(balance >= amount, "insufficient slash treasury balance");
 
-    env.storage()
-        .instance()
-        .set(&DataKey::SlashTreasury, &(balance - amount));
+    if let Err(err) = crate::helpers::deduct_slash_balance(&env, amount) {
+        panic_with_error!(&env, err);
+    }
 
     let cfg = config(&env);
     soroban_sdk::token::Client::new(&env, &cfg.token)
