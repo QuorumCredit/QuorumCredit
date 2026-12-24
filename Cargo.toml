@@ -28,6 +28,10 @@ proptest = { version = "1.4", default-features = false, features = ["std"] }
 name = "gas_cost_regression"
 path = "tests/gas_cost_regression.rs"
 
+[[test]]
+name = "slash_treasury"
+path = "tests/slash_treasury.rs"
+
 [profile.coverage]
 inherits = "test"
 
