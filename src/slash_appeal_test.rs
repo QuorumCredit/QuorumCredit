@@ -364,17 +364,48 @@ fn test_appeal_rejection_adds_to_treasury() {
         "Escrow should be rejected when not enough votes"
     );
 
-    // Treasury should have been credited
-    let treasury: i128 = env
-        .storage()
-        .persistent()
-        .get(&DataKey::SlashTreasury)
-        .unwrap_or(0);
-
+    // Rejected appeals must credit the same instance-storage balance read by
+    // get_slash_treasury_balance() and consumed by slash_treasury().
+    let treasury = crate::QuorumCreditContract::get_slash_treasury_balance(env.clone());
     assert_eq!(
         treasury, slashed_amount,
         "Treasury should equal rejected escrow amount"
     );
+
+    let instance_treasury: i128 = env
+        .storage()
+        .instance()
+        .get(&DataKey::SlashTreasury)
+        .unwrap_or(0);
+    assert_eq!(instance_treasury, slashed_amount);
+
+    // The withdrawal path uses this same checked deduction helper after
+    // reading the canonical balance.
+    crate::helpers::deduct_slash_balance(&env, slashed_amount)
+        .expect("rejected appeal treasury balance should be withdrawable");
+    assert_eq!(
+        crate::QuorumCreditContract::get_slash_treasury_balance(env.clone()),
+        0
+    );
+}
+
+#[test]
+fn test_slash_treasury_migrates_legacy_persistent_balance_once() {
+    let (env, _admin, _borrower, _voucher1, _voucher2, _token) = setup_test_env();
+
+    // Simulate funds already credited under the old persistent key, alongside
+    // a newer instance-storage balance.
+    env.storage().persistent().set(&DataKey::SlashTreasury, &700i128);
+    env.storage().instance().set(&DataKey::SlashTreasury, &300i128);
+
+    assert_eq!(crate::helpers::slash_treasury_balance(&env).unwrap(), 1_000);
+    assert!(!env.storage().persistent().has(&DataKey::SlashTreasury));
+    assert_eq!(crate::helpers::slash_treasury_balance(&env).unwrap(), 1_000);
+
+    // The migrated amount remains available to the same withdrawal accounting.
+    crate::helpers::deduct_slash_balance(&env, 1_000)
+        .expect("migrated treasury balance should be withdrawable");
+    assert_eq!(crate::helpers::slash_treasury_balance(&env).unwrap(), 0);
 }
 
 #[test]
