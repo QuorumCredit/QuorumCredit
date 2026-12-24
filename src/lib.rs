@@ -958,7 +958,7 @@ impl QuorumCreditContract {
             total_slashed += slash_amount;
         }
 
-        helpers::add_slash_balance(&env, total_slashed);
+        helpers::add_slash_balance(&env, total_slashed)?;
 
         for v in vouches.iter() {
             let slash_amount = v.stake * cfg.slash_bps / 10_000;
@@ -1160,7 +1160,7 @@ impl QuorumCreditContract {
             }
             total_slash += v.stake * cfg.slash_bps / 10_000;
         }
-        helpers::add_slash_balance(&env, total_slash);
+        helpers::add_slash_balance(&env, total_slash)?;
 
         for v in vouches.iter() {
             if v.token != loan.token_address {
@@ -1241,16 +1241,15 @@ impl QuorumCreditContract {
     pub fn slash_treasury(env: Env, admin_signers: Vec<Address>, recipient: Address) {
         helpers::require_admin_approval(&env, &admin_signers);
 
-        let amount: i128 = env
-            .storage()
-            .instance()
-            .get(&DataKey::SlashTreasury)
-            .unwrap_or(0);
+        let amount = match helpers::slash_treasury_balance(&env) {
+            Ok(balance) => balance,
+            Err(err) => panic_with_error!(&env, err),
+        };
         assert!(amount > 0, "no slashed funds to withdraw");
 
-        env.storage()
-            .instance()
-            .set(&DataKey::SlashTreasury, &0i128);
+        if let Err(err) = helpers::deduct_slash_balance(&env, amount) {
+            panic_with_error!(&env, err);
+        }
         helpers::token(&env).transfer(&env.current_contract_address(), &recipient, &amount);
         env.events().publish(
             (symbol_short!("slash"), symbol_short!("withdraw")),
@@ -1273,10 +1272,10 @@ impl QuorumCreditContract {
     }
 
     pub fn get_slash_treasury_balance(env: Env) -> i128 {
-        env.storage()
-            .instance()
-            .get(&DataKey::SlashTreasury)
-            .unwrap_or(0)
+        match helpers::slash_treasury_balance(&env) {
+            Ok(balance) => balance,
+            Err(err) => panic_with_error!(&env, err),
+        }
     }
 
     pub fn get_paused(env: Env) -> bool {
