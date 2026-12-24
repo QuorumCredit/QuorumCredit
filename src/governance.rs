@@ -1708,8 +1708,8 @@ pub fn vote_appeal(
 }
 
 /// Issue #841: Finalize a slash appeal after voting or 7-day escrow period.
-/// If approve_stake >= 2/3 quorum: slash is overturned, funds returned to vouchers.
-/// Otherwise: funds are burned.
+/// If approve_stake >= 2/3 quorum: the slash is overturned and funds are returned to vouchers.
+/// Otherwise: the slash is finalized and the escrow amount is credited to the slash treasury.
 pub fn finalize_appeal(
     env: Env,
     borrower: Address,
