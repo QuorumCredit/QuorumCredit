@@ -390,6 +390,62 @@ fn test_appeal_rejection_adds_to_treasury() {
 }
 
 #[test]
+fn test_rejected_appeal_treasury_can_be_withdrawn_through_slash_treasury() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|ledger| ledger.timestamp = 120);
+
+    let deployer = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let borrower = Address::generate(&env);
+    let voucher1 = Address::generate(&env);
+    let voucher2 = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let admins = vec![&env, admin.clone()];
+
+    let token_id = env.register_stellar_asset_contract_v2(admin.clone());
+    let token = token_id.address();
+    let contract_id = env.register_contract(None, crate::QuorumCreditContract);
+    let token_admin = StellarAssetClient::new(&env, &token);
+    token_admin.mint(&contract_id, &1_000_000_000);
+    token_admin.mint(&voucher1, &1_000_000);
+    token_admin.mint(&voucher2, &1_000_000);
+
+    let client = crate::QuorumCreditContractClient::new(&env, &contract_id);
+    client.initialize(&deployer, &admins, &1u32, &token);
+
+    client.vouch(&voucher1, &borrower, &1_000, &token);
+    client.vouch(&voucher2, &borrower, &100, &token);
+    client.request_loan(&borrower, &1_000, &86_400, &String::new(&env), &token);
+
+    client.vote_slash(&voucher1, &borrower, &true);
+    client.vote_slash(&voucher2, &borrower, &true);
+    client.execute_slash_vote(&borrower);
+    client.appeal_slash(&borrower);
+    client.vote_appeal(&voucher2, &borrower, &false);
+
+    let escrow: SlashEscrow = env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .get(&DataKey::SlashEscrow(borrower.clone()))
+            .expect("slash escrow should exist")
+    });
+    env.ledger().with_mut(|ledger| ledger.timestamp = escrow.release_timestamp + 1);
+    client.finalize_appeal(&borrower);
+
+    let credited = client.get_slash_treasury_balance();
+    assert!(credited > 0, "rejected appeal should credit the treasury");
+
+    // Exercise the actual public withdrawal entrypoint and verify the token
+    // reaches the recipient, rather than only checking the internal balance.
+    let admin_signers = vec![&env, admin];
+    client.slash_treasury(&admin_signers, &recipient);
+
+    assert_eq!(client.get_slash_treasury_balance(), 0);
+    assert_eq!(TokenClient::new(&env, &token).balance(&recipient), credited);
+}
+
+#[test]
 fn test_slash_treasury_migrates_legacy_persistent_balance_once() {
     let (env, _admin, _borrower, _voucher1, _voucher2, _token) = setup_test_env();
 
