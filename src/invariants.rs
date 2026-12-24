@@ -51,6 +51,8 @@ pub enum InvariantViolation {
     },
     /// I6: slash treasury balance is negative.
     SlashTreasuryNegative { balance: i128 },
+    /// The slash treasury could not be read or migrated safely.
+    SlashTreasuryStorageError,
     /// I7: yield_bps is outside [0, 10_000].
     YieldBpsOutOfRange { yield_bps: i128 },
     /// I8: admin_threshold is 0 or exceeds the number of admins.
@@ -74,6 +76,8 @@ impl core::fmt::Display for InvariantViolation {
                 write!(f, "I5 violated: invalid status transition {from} -> {to}"),
             Self::SlashTreasuryNegative { balance } =>
                 write!(f, "I6 violated: slash_treasury={balance} < 0"),
+            Self::SlashTreasuryStorageError =>
+                write!(f, "I6 could not be verified: slash treasury storage migration failed"),
             Self::YieldBpsOutOfRange { yield_bps } =>
                 write!(f, "I7 violated: yield_bps={yield_bps} not in [0, 10000]"),
             Self::AdminThresholdInvalid { threshold, admin_count } =>
@@ -140,11 +144,8 @@ pub fn verify_invariants_in_contract(
         }
 
         // ── I6: slash treasury ≥ 0 ──────────────────────────────────────────
-        let slash_treasury: i128 = env
-            .storage()
-            .instance()
-            .get(&DataKey::SlashTreasury)
-            .unwrap_or(0i128);
+        let slash_treasury = crate::helpers::slash_treasury_balance(env)
+            .map_err(|_| InvariantViolation::SlashTreasuryStorageError)?;
 
         if slash_treasury < 0 {
             return Err(InvariantViolation::SlashTreasuryNegative {
