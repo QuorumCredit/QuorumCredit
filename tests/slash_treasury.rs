@@ -32,7 +32,7 @@ fn rejected_appeal_treasury_can_be_withdrawn() {
     client.initialize(&deployer, &admins, &1u32, &token);
     client.vouch(&voucher1, &borrower, &1_000, &token);
     client.vouch(&voucher2, &borrower, &100, &token);
-    client.request_loan(&borrower, &1_000, &86_400, &String::new(&env), &token);
+    client.request_loan(&borrower, &1_000, &86_400, &String::from_str(&env, ""), &token);
     client.vote_slash(&voucher1, &borrower, &true);
     client.vote_slash(&voucher2, &borrower, &true);
     client.execute_slash_vote(&borrower);
