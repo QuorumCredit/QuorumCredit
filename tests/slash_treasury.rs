@@ -1,7 +1,7 @@
 use quorum_credit::{QuorumCreditContract, QuorumCreditContractClient};
 use quorum_credit::types::DataKey;
 use soroban_sdk::{
-    testutils::{Ledger, MockAuth},
+    testutils::{Address as _, Ledger, MockAuth},
     token::{Client as TokenClient, StellarAssetClient},
     vec, Address, Env, String,
 };
