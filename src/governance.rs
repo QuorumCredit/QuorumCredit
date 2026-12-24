@@ -1817,17 +1817,8 @@ fn finalize_appeal_internal(
         // Slash is final: burn the escrow amount
         escrow.status = AppealStatus::Rejected;
         
-        // Add to slash treasury
-        let current_treasury: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::SlashTreasury)
-            .unwrap_or(0);
-        
-        let new_treasury = current_treasury.checked_add(escrow.escrow_amount).ok_or(ContractError::ArithmeticError)?;
-        env.storage()
-            .persistent()
-            .set(&DataKey::SlashTreasury, &new_treasury);
+        // Credit the canonical instance-storage treasury.
+        crate::helpers::add_slash_balance(env, escrow.escrow_amount)?;
 
         env.events().publish(
             (symbol_short!("app"), symbol_short!("rejected")),
