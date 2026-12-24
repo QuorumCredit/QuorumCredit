@@ -6659,3 +6659,6 @@ impl QuorumCreditContract {
     }
 }
 
+// Issue #2334 — slash treasury storage and rejected-appeal withdrawal tests.
+#[cfg(test)]
+mod slash_appeal_test;
