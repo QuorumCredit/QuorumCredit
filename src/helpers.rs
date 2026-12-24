@@ -282,6 +282,7 @@ pub fn slash_treasury_balance(env: &Env) -> Result<i128, ContractError> {
         .get(&DataKey::SlashTreasury)
         .unwrap_or(0);
 
+    // storage-consistency: legacy-migration
     let legacy: Option<i128> = env.storage().persistent().get(&DataKey::SlashTreasury);
     if let Some(legacy_balance) = legacy {
         let migrated = current
