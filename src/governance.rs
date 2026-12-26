@@ -1708,8 +1708,8 @@ pub fn vote_appeal(
 }
 
 /// Issue #841: Finalize a slash appeal after voting or 7-day escrow period.
-/// If approve_stake >= 2/3 quorum: slash is overturned, funds returned to vouchers.
-/// Otherwise: funds are burned.
+/// If approve_stake >= 2/3 quorum: the slash is overturned and funds are returned to vouchers.
+/// Otherwise: the slash is finalized and the escrow amount is credited to the slash treasury.
 pub fn finalize_appeal(
     env: Env,
     borrower: Address,
@@ -1817,17 +1817,8 @@ fn finalize_appeal_internal(
         // Slash is final: burn the escrow amount
         escrow.status = AppealStatus::Rejected;
         
-        // Add to slash treasury
-        let current_treasury: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::SlashTreasury)
-            .unwrap_or(0);
-        
-        let new_treasury = current_treasury.checked_add(escrow.escrow_amount).ok_or(ContractError::ArithmeticError)?;
-        env.storage()
-            .persistent()
-            .set(&DataKey::SlashTreasury, &new_treasury);
+        // Credit the canonical instance-storage treasury.
+        crate::helpers::add_slash_balance(env, escrow.escrow_amount)?;
 
         env.events().publish(
             (symbol_short!("app"), symbol_short!("rejected")),

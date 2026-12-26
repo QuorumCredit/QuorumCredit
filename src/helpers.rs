@@ -270,29 +270,56 @@ pub fn next_loan_id(env: &Env) -> Result<u64, ContractError> {
     Ok(loan_id)
 }
 
-pub fn add_slash_balance(env: &Env, amount: i128) {
+/// Read the slash treasury and migrate its legacy persistent-storage value once.
+///
+/// If both storage locations contain a balance, they represent funds credited at
+/// different times and are combined. The legacy key is removed only after the
+/// merged instance value has been written, making this migration idempotent.
+pub fn slash_treasury_balance(env: &Env) -> Result<i128, ContractError> {
     let current: i128 = env
         .storage()
         .instance()
         .get(&DataKey::SlashTreasury)
         .unwrap_or(0);
-    env.storage()
-        .instance()
-        .set(&DataKey::SlashTreasury, &(current + amount));
+
+    // storage-consistency: legacy-migration
+    let legacy: Option<i128> = env.storage().persistent().get(&DataKey::SlashTreasury);
+    if let Some(legacy_balance) = legacy {
+        let migrated = current
+            .checked_add(legacy_balance)
+            .ok_or(ContractError::ArithmeticError)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::SlashTreasury, &migrated);
+        env.storage().persistent().remove(&DataKey::SlashTreasury);
+        Ok(migrated)
+    } else {
+        Ok(current)
+    }
 }
 
-pub fn deduct_slash_balance(env: &Env, amount: i128) -> Result<(), crate::errors::ContractError> {
-    let current: i128 = env
-        .storage()
-        .instance()
-        .get(&DataKey::SlashTreasury)
-        .unwrap_or(0);
-    if current < amount {
-        return Err(crate::errors::ContractError::PoolInsufficientFunds);
-    }
+pub fn add_slash_balance(env: &Env, amount: i128) -> Result<(), ContractError> {
+    let current = slash_treasury_balance(env)?;
+    let updated = current
+        .checked_add(amount)
+        .ok_or(ContractError::ArithmeticError)?;
     env.storage()
         .instance()
-        .set(&DataKey::SlashTreasury, &(current - amount));
+        .set(&DataKey::SlashTreasury, &updated);
+    Ok(())
+}
+
+pub fn deduct_slash_balance(env: &Env, amount: i128) -> Result<(), ContractError> {
+    let current = slash_treasury_balance(env)?;
+    if current < amount {
+        return Err(ContractError::PoolInsufficientFunds);
+    }
+    let updated = current
+        .checked_sub(amount)
+        .ok_or(ContractError::ArithmeticError)?;
+    env.storage()
+        .instance()
+        .set(&DataKey::SlashTreasury, &updated);
     Ok(())
 }
 

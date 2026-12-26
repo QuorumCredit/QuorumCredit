@@ -869,7 +869,7 @@ pub fn release_slash_escrow(
     if env.ledger().timestamp() < release_ts {
         return Err(ContractError::TimelockNotReady);
     }
-    crate::helpers::add_slash_balance(&env, amount);
+    crate::helpers::add_slash_balance(&env, amount)?;
     env.storage()
         .persistent()
         .remove(&DataKey::SlashEscrow(borrower));

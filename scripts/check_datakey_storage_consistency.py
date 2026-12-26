@@ -31,7 +31,6 @@ SRC = ROOT / "src"
 # is migrated; new split keys must never be added here.
 KNOWN_SPLIT_KEYS: set[str] = {
     "MaxVouchersPerBorrower",
-    "SlashTreasury",
     "YieldReserve",
     "ZkProofRecord",
 }
